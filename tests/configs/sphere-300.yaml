@@ -1,0 +1,38 @@
+base_config: nedo-config.yaml
+check_stride: 30
+material:
+  cloth_friction: 0.6
+  density: 0.4
+  edge_ke: 0.003
+  tri_ka: 40.0
+  tri_ke: 20.0
+render:
+  center:
+  - 0
+  - 0.35
+  - 0
+  direction:
+  - 2.0
+  - 1.2
+  - 3.0
+  parallel_scale: 0.85
+save_stride: 1
+scene:
+  ground_side: 3.6
+  ground_thickness: 0.1
+  height: 0.1
+  hold_seconds: 2.0
+  layer_gap: 0.008
+  layer_rotation_step_degrees: 18.0
+  layers: 5
+  resolution: 51
+  rotation_seconds: 2.0
+  settle_seconds: 2.0
+  side: 1.1
+  sphere_radius: 0.2
+  sphere_subdivisions: 4
+  type: cloth_sphere
+solver:
+  cuda_graph: true
+  iterations: 15
+steps: 300

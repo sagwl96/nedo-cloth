@@ -1,0 +1,81 @@
+"""Op-by-op: WebGPU kernels vs the NumPy port on the same state (no torch needed)."""
+import sys
+from pathlib import Path
+import numpy as np
+from nedo_wgpu.gpu import F32, GpuSolver
+from nedo_wgpu.infer import load_plan_and_scene, load_weights, DEFAULT_WEIGHTS
+from nedo_wgpu.model import build_model
+from nedo_wgpu.solver import Solver, State
+
+
+def selftest_ops(model, weights, cand, inert, x, body, pairs, grad_ref, net_ref, ref_pos, proposal, dat_ref):
+    """Compare GPU ops with the CPU port on identical inputs."""
+    from nedo_wgpu.config import SolverConfig
+    s = GpuSolver(model, weights, np.zeros((0, 3), np.int64), np.zeros((0, 3), F32), SolverConfig())
+    g = s.g
+    print("GPU:", g.describe())
+
+    def rep(name, ref, got):
+        err = np.abs(np.asarray(ref, np.float64) - got).max()
+        print(f"  gpu {name:22s} max|err| {err:.3e}  max|ref| {np.abs(ref).max():.3e}")
+
+    g.write(s.pos, x)
+    g.write(s.inertial, inert)
+    g.write(s.cand, cand)
+    g.write(s.ref, ref_pos)
+    if body is not None:
+        s.nc = body[0].shape[1]
+        s.bpts, s.bdisp, s.bnrm = (g.buf(a) for a in body)
+    for k, (a, b) in (("vt", (pairs.vt_v, pairs.vt_f)), ("ee", (pairs.ee_a, pairs.ee_b))):
+        s.pairs[k] = g.buf(np.stack((a, b), 1), dtype=np.uint32)
+        s.cap[k] = max(len(a), 1)
+    g.write(s.dstate, np.array([0, 0, len(pairs.vt_v), len(pairs.ee_a)], np.uint32), np.uint32)
+    s.gate(2)
+    s.gradient(s.cand)
+    gg = g.read(s.grad, count=3 * s.n).reshape(-1, 3)
+    rep("gradient", grad_ref, gg)
+    (lg, lu, ls), upd, hist = net_ref
+    g.write(s.grad, grad_ref)
+    g.write(s.lastg, lg)
+    g.write(s.lastu, lu)
+    g.write(s.ls, ls.ravel())
+    s.network(s.cand)
+    prop = g.read(s.prop, count=3 * s.n).reshape(-1, 3)
+    rep("network update", upd, prop - cand)
+    rep("log_scale", hist[2].ravel(), g.read(s.ls_new, count=3))
+    g.write(s.prop, proposal)
+    refresh = s.project(s.prop, s.cand)
+    rep("DAT positions", dat_ref, g.read(s.outp, count=3 * s.n).reshape(-1, 3))
+    s.detect(s.ref)
+    _, _, _, _, gp = s.readback()
+    A = set(zip(pairs.vt_v.tolist(), pairs.vt_f.tolist()))
+    B = set(zip(gp.vt_v.tolist(), gp.vt_f.tolist()))
+    C = set(zip(pairs.ee_a.tolist(), pairs.ee_b.tolist()))
+    D = set(zip(gp.ee_a.tolist(), gp.ee_b.tolist()))
+    print(f"  gpu detect: VT ref {len(A)} gpu {len(B)} common {len(A & B)}; EE ref {len(C)} gpu {len(D)} common {len(C & D)}")
+
+plan_path, warm, scale = Path(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3]) if len(sys.argv) > 3 else 1.0
+plan, config, scene = load_plan_and_scene(plan_path)
+model = build_model(scene.rest, scene.faces, config.material, config.physics, pinned=scene.pin_mask,
+                    filter_rings=config.solver.filter_rings)
+w = load_weights(DEFAULT_WEIGHTS)
+dt = config.physics.dt
+s = Solver(model, w, scene.body_faces, scene.body_at(0), config.solver)
+st = State(scene.positions, scene.velocity)
+prev = scene.body_at(0)
+for f in range(1, warm + 1):
+    body = scene.body_at(f * dt)
+    s.step(st, prev, body, scene.pins_at(f * dt) if s.has_pins else None)
+    prev = body
+body = scene.body_at((warm + 1) * dt)
+s.prepare(st, prev, body, None, None)
+for _ in range(3):
+    s.iterate(st, None)
+ref, pairs = st.snapshot
+g = s.energy.gradient(st.candidate, st.inertial, st.positions, st.body, pairs)
+hist = st.history
+u, hp = s.network(g, hist, model.pinned)
+proposal = st.candidate + scale * u
+pos, refresh = s.dat.project(ref, pairs, proposal, st.candidate)
+print(f"pairs vt {len(pairs.vt_v)} ee {len(pairs.ee_a)}; DAT truncated {(np.abs(pos - proposal).max(1) > 0).sum()} vertices, refresh {refresh}")
+selftest_ops(model, w, st.candidate, st.inertial, st.positions, st.body, pairs, g, (hist, u, hp), ref, proposal, pos)

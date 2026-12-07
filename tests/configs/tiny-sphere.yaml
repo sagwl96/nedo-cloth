@@ -1,0 +1,5 @@
+material: {density: 0.4, tri_ke: 20.0, tri_ka: 40.0, edge_ke: 0.003, cloth_friction: 0.6}
+solver: {iterations: 15}
+save_stride: 10
+check_stride: 10
+scene: {type: cloth_sphere, side: 0.6, resolution: 13, layers: 2, layer_gap: 0.008, layer_rotation_step_degrees: 18.0, height: 0.02, sphere_radius: 0.2, sphere_subdivisions: 2, ground_side: 2.0, ground_thickness: 0.1, settle_seconds: 0.1, rotation_seconds: 0.1, hold_seconds: 0.1}
