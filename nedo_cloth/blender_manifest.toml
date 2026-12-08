@@ -9,8 +9,11 @@ blender_version_min = "4.2.0"
 license = ["SPDX:Apache-2.0"]
 platforms = ["linux-x64", "windows-x64", "macos-arm64", "macos-x64"]
 
-# Bundled portable solver runtime (WebGPU). Blender ships numpy itself.
+# Bundled portable solver runtime (Warp for NVIDIA CUDA, wgpu for WebGPU). Blender ships numpy itself.
+# build_addon.sh downloads the Warp wheels (too big for git).
 wheels = [
+  "./wheels/warp_lang-1.18.0-py3-none-manylinux_2_28_x86_64.whl",
+  "./wheels/warp_lang-1.18.0-py3-none-win_amd64.whl",
   "./wheels/wgpu-0.33.0-py3-none-manylinux_2_28_x86_64.whl",
   "./wheels/wgpu-0.33.0-py3-none-win_amd64.whl",
   "./wheels/wgpu-0.33.0-py3-none-macosx_11_0_arm64.whl",

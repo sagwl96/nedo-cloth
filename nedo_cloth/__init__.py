@@ -2,8 +2,8 @@
 
 The add-on writes the cloth and its colliders in nedo's own scene format
 (garment.npz / body.npz / plan.yaml), runs a solver and plays the result back with a Mesh Cache
-(PC2) modifier. Solvers: the bundled portable port (WebGPU on any GPU: Vulkan / Metal / D3D12,
-or NumPy on the CPU), or the original CUDA nedo (Linux + NVIDIA, locally or on an SSH host).
+(PC2) modifier. Solvers: the bundled portable port (CUDA through Warp on NVIDIA GPUs, WebGPU on any
+GPU: Vulkan / Metal / D3D12, or NumPy on the CPU), or the original CUDA nedo (locally or on an SSH host).
 """
 import json
 import os
@@ -20,6 +20,8 @@ import numpy as np
 RUNNER = Path(__file__).with_name("nedo_run.py")
 ADDON_DIR = Path(__file__).parent
 CACHE_MOD = "NeDO Cache"
+PORT_DEVICE = {"AUTO": "auto", "NVIDIA": "cuda", "WEBGPU": "webgpu", "CPU": "cpu"}  # add-on -> nedo_wgpu.infer
+DEVICE_STATUS = {}  # last "Check devices" result: {"cuda" | "webgpu" | "cpu": [works, detail]}
 
 
 # Blender is Z-up; nedo pulls gravity along -Y.
@@ -48,7 +50,7 @@ class NEDO_Preferences(bpy.types.AddonPreferences):
         description="CUDA device only: run nedo on this host (key login, rsync on both ends). Empty = this machine")
 
     def draw(self, context):
-        self.layout.label(text="Used only by Device = CUDA (nedo). WebGPU and CPU need no setup.")
+        self.layout.label(text="Used only by Device = nedo repo (CUDA). The other devices need no setup.")
         for name in ("ssh_host", "repo", "python", "weights"):
             self.layout.prop(self, name)
 
@@ -56,10 +58,13 @@ class NEDO_Preferences(bpy.types.AddonPreferences):
 class NEDO_Settings(bpy.types.PropertyGroup):
     device: bpy.props.EnumProperty(
         name="Device",
-        items=[("WEBGPU", "WebGPU (any GPU)", "Bundled port: Vulkan, Metal or D3D12 on NVIDIA, AMD, Intel or Apple GPUs"),
+        items=[("AUTO", "Auto", "The fastest device that works here: NVIDIA CUDA, then WebGPU, then CPU"),
+               ("NVIDIA", "NVIDIA CUDA", "Bundled port on NVIDIA GPUs (Linux, Windows) through Warp: fastest. "
+                "The first bake compiles the CUDA kernels once (a few minutes)"),
+               ("WEBGPU", "WebGPU (any GPU)", "Bundled port: Vulkan, Metal or D3D12 on NVIDIA, AMD, Intel or Apple GPUs"),
                ("CPU", "CPU", "Bundled port on the CPU with NumPy (slow, always works)"),
-               ("CUDA", "CUDA (nedo)", "Original nedo: Linux + NVIDIA, settings in the add-on preferences")],
-        default="WEBGPU")
+               ("CUDA", "nedo repo (CUDA)", "Original nedo from its repo, here or over SSH: set it up in the add-on preferences")],
+        default="AUTO")
     colliders: bpy.props.PointerProperty(
         name="Colliders", type=bpy.types.Collection,
         description="Meshes the cloth hits (may be animated; topology must not change)")
@@ -218,13 +223,16 @@ def apply_result(obj, job: Path, start: int):
     return len(local)
 
 
+def port_env():
+    """Blender's own Python + its extension site-packages (warp, wgpu wheels) run the bundled port."""
+    return dict(os.environ, PYTHONPATH=os.pathsep.join([str(ADDON_DIR)] + [p for p in sys.path if p]))
+
+
 def build_command(prefs, job: Path, device: str) -> tuple[list[str], dict | None]:
-    if device in ("WEBGPU", "CPU"):
+    if device in PORT_DEVICE:
         shutil.rmtree(job / "out", ignore_errors=True)
-        # Blender's own Python + its extension site-packages (wgpu wheels) run the bundled port.
-        env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(ADDON_DIR)] + [p for p in sys.path if p]))
         return [sys.executable, "-m", "nedo_wgpu.infer", "--config", str(job / "plan.yaml"),
-                "--output", str(job / "out"), "--device", "webgpu" if device == "WEBGPU" else "cpu"], env
+                "--output", str(job / "out"), "--device", PORT_DEVICE[device]], port_env()
     return _cuda_command(prefs, job), None
 
 
@@ -310,6 +318,25 @@ class NEDO_OT_simulate(bpy.types.Operator):
         return lines[-1][:200] if lines else "starting"
 
 
+class NEDO_OT_check_devices(bpy.types.Operator):
+    bl_idname = "nedo.check_devices"
+    bl_label = "Check devices"
+    bl_description = "Test which devices of the bundled solver work on this computer"
+
+    def execute(self, context):
+        try:
+            out = subprocess.run([sys.executable, "-m", "nedo_wgpu.devices"], env=port_env(), capture_output=True,
+                                 text=True, timeout=120)
+            found = json.loads(out.stdout.strip().splitlines()[-1])
+        except (subprocess.SubprocessError, OSError, ValueError, IndexError) as err:
+            self.report({"ERROR"}, f"Device check failed: {err}")
+            return {"CANCELLED"}
+        DEVICE_STATUS.clear()
+        DEVICE_STATUS.update(found)
+        self.report({"INFO"}, "Working devices: " + ", ".join(k for k, (ok, _) in found.items() if ok))
+        return {"FINISHED"}
+
+
 class NEDO_PT_panel(bpy.types.Panel):
     bl_label = "NeDO Cloth"
     bl_space_type = "PROPERTIES"
@@ -323,7 +350,13 @@ class NEDO_PT_panel(bpy.types.Panel):
     def draw(self, context):
         s = context.scene.nedo
         col = self.layout.column()
-        col.prop(s, "device")
+        row = col.row(align=True)
+        row.prop(s, "device")
+        row.operator(NEDO_OT_check_devices.bl_idname, text="", icon="VIEWZOOM")
+        for key, label in (("cuda", "NVIDIA CUDA"), ("webgpu", "WebGPU"), ("cpu", "CPU")):
+            if key in DEVICE_STATUS:
+                ok, detail = DEVICE_STATUS[key]
+                col.label(text=f"{label}: {detail}", icon="CHECKMARK" if ok else "X")
         col.prop(s, "colliders")
         col.prop_search(s, "pin_group", context.active_object, "vertex_groups")
         col.prop(s, "ground")
@@ -334,7 +367,7 @@ class NEDO_PT_panel(bpy.types.Panel):
         col.operator(NEDO_OT_simulate.bl_idname, icon="MOD_CLOTH")
 
 
-classes = (NEDO_Preferences, NEDO_Settings, NEDO_OT_simulate, NEDO_PT_panel)
+classes = (NEDO_Preferences, NEDO_Settings, NEDO_OT_simulate, NEDO_OT_check_devices, NEDO_PT_panel)
 
 
 def register():

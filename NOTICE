@@ -6,4 +6,7 @@ The bundled weights (nedo_wgpu/weights/2026-12-05.npz) are a format conversion o
 checkpoint 2026-12-05.pt, under the same licence as the NeDO release.
 
 Changes: the solver, energies, collision detection, DAT projection and learned optimizer were
-re-implemented in NumPy and WGSL compute shaders; no torch, CUDA or Warp code is used at runtime.
+re-implemented in NumPy and WGSL compute shaders, and as NVIDIA Warp kernels for the optional CUDA
+backend. The CUDA learned optimizer follows NeDO's fused fp16 network (nedo/nn/fused.py).
+The CUDA backend runs on NVIDIA Warp (warp-lang), Apache License 2.0; the add-on bundles its wheels.
+No torch code is used at runtime.

@@ -2,9 +2,12 @@
 import sys
 from pathlib import Path
 import numpy as np
+import os
 from nedo_wgpu.gpu import F32, GpuSolver
 from nedo_wgpu.infer import load_plan_and_scene, load_weights, DEFAULT_WEIGHTS
 from nedo_wgpu.model import build_model
+if os.environ.get("NEDO_DEVICE") == "cuda":  # same checks on the Warp backend
+    from nedo_wgpu.cuda import CudaSolver as GpuSolver  # noqa: F811
 from nedo_wgpu.solver import Solver, State
 
 

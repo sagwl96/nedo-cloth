@@ -182,6 +182,14 @@ class Gpu:
         if self.rec is not None:
             self.rec.append(("f",))
 
+    def begin_record(self):
+        self.flush()
+        self.rec, self.rec_dirty = [], False
+
+    def end_record(self):
+        ops, self.rec = self.rec, None
+        return ops
+
     def replay(self, ops):
         """Encode and submit recorded operations again (same pipelines, bind groups, buffers; uniforms unchanged).
         Dispatches go straight to wgpu-native: the recorded step already passed wgpu's validation, and `ops`
@@ -237,8 +245,10 @@ class Gpu:
 class GpuSolver:
     """Mirror of solver.Solver whose state lives in GPU buffers."""
 
+    device = Gpu  # cuda.CudaSolver swaps in its Warp device
+
     def __init__(self, model, weights, body_faces, body_first, config, *, prescribe_pins=False, stitch=None):
-        self.g = g = Gpu()
+        self.g = g = self.device()
         self.model, self.config = model, config
         self.n = n = len(model.rest)
         self.pin_ids = np.flatnonzero(model.pinned).astype(np.uint32)
@@ -264,20 +274,8 @@ class GpuSolver:
          self.lastg, self.lastu, self.raw, self.grad, self.disp) = (vec() for _ in range(14))
         self.vb, self.fb, self.eb = b(nbytes=24 * n), b(nbytes=24 * len(m.faces)), b(nbytes=24 * len(m.edges))
         self.frac, self.flags = b(nbytes=4 * n), b(nbytes=8)
-        self.ls, self.ls_new, self.stats = b(nbytes=16), b(nbytes=16), b(nbytes=16)
-        self.parts = -(-3 * n // 64)
-        self.part = b(nbytes=4 * self.parts)
-        self.pool_parts = -(-n // 128)
-        self.pool = b(nbytes=4 * 96 * self.pool_parts)
-        self.A, self.H, self.H2, self.V, self.M, self.T, self.Z, self.D1 = (b(nbytes=4 * 96 * n) for _ in range(8))
-        self.Ubuf = b(nbytes=4 * 384 * n)
-        self.feat = b(nbytes=4 * 9 * n)
-        self.w = {name: (b(weights[name + ".weight"]), b(weights[name + ".bias"])) for name in NET_LAYERS}
-        self.norm = {name: (b(weights[name + ".weight"]), b(weights[name + ".bias"]))
-                     for name in ("blocks.0.norm1", "blocks.0.norm2", "output_norm")}
-        ptr, nbr = cpu.mesh_graph(m.edges, n)
-        self.gptr, self.gnbr = b(ptr, dtype=np.uint32), b(nbr, dtype=np.uint32)
-        self.free_count = float(max((~m.pinned).sum() * 3, 1))
+        self.ls, self.ls_new = b(nbytes=16), b(nbytes=16)
+        self.network_setup(weights)
 
         def filt(keys, rows, width):
             r = keys // width
@@ -329,6 +327,24 @@ class GpuSolver:
     def describe(self):
         return self.g.describe()
 
+    def network_setup(self, weights):
+        """Buffers and weights of the learned optimizer (see network)."""
+        b, n, m = self.g.buf, self.n, self.model
+        self.stats = b(nbytes=16)
+        self.parts = -(-3 * n // 64)
+        self.part = b(nbytes=4 * self.parts)
+        self.pool_parts = -(-n // 128)
+        self.pool = b(nbytes=4 * 96 * self.pool_parts)
+        self.A, self.H, self.H2, self.V, self.M, self.T, self.Z, self.D1 = (b(nbytes=4 * 96 * n) for _ in range(8))
+        self.Ubuf = b(nbytes=4 * 384 * n)
+        self.feat = b(nbytes=4 * 9 * n)
+        self.w = {name: (b(weights[name + ".weight"]), b(weights[name + ".bias"])) for name in NET_LAYERS}
+        self.norm = {name: (b(weights[name + ".weight"]), b(weights[name + ".bias"]))
+                     for name in ("blocks.0.norm1", "blocks.0.norm2", "output_norm")}
+        ptr, nbr = cpu.mesh_graph(m.edges, n)
+        self.gptr, self.gnbr = b(ptr, dtype=np.uint32), b(nbr, dtype=np.uint32)
+        self.free_count = float(max((~m.pinned).sum() * 3, 1))
+
     def _alloc_pairs(self):
         b = self.g.buf
         self.pairs = {k: b(nbytes=8 * self.cap[k]) for k in ("vt", "ee")}
@@ -354,7 +370,7 @@ class GpuSolver:
         return (self.args, 12 * self.slots[key])
 
     def grun(self, name, kind, threads, gated, **kw):
-        self.g.run(name, None, site=kw.pop("site", name), indirect=self.slot(name, kind, threads, gated), **kw)
+        self.g.run(name, threads, site=kw.pop("site", name), indirect=self.slot(name, kind, threads, gated), **kw)
 
     def gate(self, mode):
         self.g.run("gate", 64, site=f"gate{mode}", flags=self.flags, live=self.live, dstate=self.dstate,
@@ -494,7 +510,6 @@ class GpuSolver:
             g.clear(self.lastg)
             g.clear(self.lastu)
             self.started = True
-        self._step_writes(body_cur, body_next, pins, attach)
         self._snapshot()
         self.gate(2)  # pair-sized dispatch arguments from the current pair counts
         if self.prescribe_pins:
@@ -574,13 +589,12 @@ class GpuSolver:
             # Steady-state steps issue identical commands: replay the recorded step (like a CUDA graph).
             replay = self.program is not None and rounds is None and has_snapshot == self.program_snapshot
             record = not replay and rounds is None and self.started and os.environ.get("NEDO_WGPU_REPLAY") != "0"
+            self._step_writes(body_cur, body_next, pins, attach)  # uploads stay outside the recording
             if replay:
-                self._step_writes(body_cur, body_next, pins, attach)
                 g.replay(self.program)
             else:
                 if record:
-                    g.flush()
-                    g.rec, g.rec_dirty = [], False
+                    g.begin_record()
                 self.prepare(state, body_cur, body_next, pins, attach, rounds)
                 g.flush()  # no readback: the GPU starts while Python encodes the next part
                 for _ in range(self.config.iterations):
@@ -590,7 +604,7 @@ class GpuSolver:
                 g.run("finish", 3 * self.n, cand=self.cand, pos=self.pos, vel=self.vel, pvel=self.pvel, n=self.n,
                       dt=self.model.config.dt)
                 g.flush()
-                ops, g.rec = g.rec, None
+                ops = g.end_record() if record else None
             st = g.read(self.status, np.uint32, 4)  # waits for the step
             over = {k: int(st[j]) for j, k in enumerate(("vt", "ee")) if st[j] > self.cap[k]}
             if not over and not st[2]:

@@ -1,9 +1,10 @@
 """Run a nedo rollout without torch/CUDA (port of nedo's infer.py).
 
-python -m nedo_wgpu.infer --config plan.yaml --output out/ [--weights w.npz] [--device auto|webgpu|cpu]
+python -m nedo_wgpu.infer --config plan.yaml --output out/ [--weights w.npz] [--device auto|cuda|webgpu|cpu]
 Writes the same rollout.npz / metrics.jsonl / result.json as nedo.
 """
 import argparse
+import importlib
 import json
 import time
 from pathlib import Path
@@ -36,15 +37,17 @@ def load_plan_and_scene(path: Path):
 
 
 def make_solver(device, model, weights, body_faces, body0, config, scene, stitch):
-    if device in ("auto", "webgpu"):
+    kw = dict(prescribe_pins=scene.prescribe_before_step, stitch=stitch)
+    for name, module, cls in (("cuda", ".cuda", "CudaSolver"), ("webgpu", ".gpu", "GpuSolver")):
+        if device not in ("auto", name):
+            continue
         try:
-            from .gpu import GpuSolver
-            return GpuSolver(model, weights, body_faces, body0, config.solver,
-                             prescribe_pins=scene.prescribe_before_step, stitch=stitch)
-        except Exception as err:  # no adapter / no wgpu: CPU keeps the bake working
-            if device == "webgpu":
+            solver_cls = getattr(importlib.import_module(module, __package__), cls)
+            return solver_cls(model, weights, body_faces, body0, config.solver, **kw)
+        except Exception as err:  # no NVIDIA GPU / no adapter / missing wheel: the next device keeps the bake working
+            if device == name:
                 raise
-            print(json.dumps({"warning": f"WebGPU unavailable ({type(err).__name__}: {err}); using CPU"}), flush=True)
+            print(json.dumps({"warning": f"{name} unavailable ({type(err).__name__}: {err})"}), flush=True)
     from .solver import Solver
     return Solver(model, weights, body_faces, body0, config.solver,
                   prescribe_pins=scene.prescribe_before_step, stitch=stitch)
@@ -139,7 +142,7 @@ def main():
     p.add_argument("--config", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--weights", type=Path, default=DEFAULT_WEIGHTS)
-    p.add_argument("--device", default="auto", choices=("auto", "webgpu", "cpu"))
+    p.add_argument("--device", default="auto", choices=("auto", "cuda", "webgpu", "cpu"))
     p.add_argument("--steps", type=int, default=None, help="stop early (tests)")
     a = p.parse_args()
     run_rollout(a.config, a.output, a.weights, a.device, a.steps)
