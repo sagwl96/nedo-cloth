@@ -309,6 +309,7 @@ class GpuSolver:
             self.ngroups = len(groups)
             crange = np.concatenate(([0], np.cumsum([len(p) for p in q.parts])))
             self.nc = len(q.parts)
+            self.body_parts = q.parts
             self.bfaces = b(np.asarray(body_faces), dtype=np.uint32)
             self.bgroups = b(np.where(groups < 0, 0xFFFFFFFF, groups).astype(np.uint32), dtype=np.uint32)
             self.crange = b(crange, dtype=np.uint32)
@@ -407,16 +408,21 @@ class GpuSolver:
             self.grun("scan_add", 0, NCELL, True, off=off, bsum=self.bsum, ncell=NCELL)
             self.grun("scatter", 0, count, True, site="scatter" + kind, keys=keys, off=off, cnt=self.cnt, order=order,
                       n=count)
-            if kind == "vt":
-                self.grun("query_vt", 0, self.n, True, x=x, faces=self.faces, order=order, offsets=off, cell=cell,
-                          fptr=self.vt_fptr, fidx=self.vt_fidx, out=self.pairs["vt"], count=self.dstate,
-                          n=self.n, radius=r, cap=self.cap["vt"])
-            else:
-                self.grun("query_ee", 0, len(m.edges), True, x=x, edges=self.edges, order=order, offsets=off,
-                          cell=cell, fptr=self.ee_fptr, fidx=self.ee_fidx, out=self.pairs["ee"], count=self.dstate,
-                          n=len(m.edges), radius=r, cap=self.cap["ee"], edge_eps=self.config.edge_eps)
+            self.query(kind, x, order, off, cell, count)
         self.gate(2)  # pair counts changed: refresh pair-sized dispatch arguments, record the counts in status
         self.has_snapshot = True
+
+    def query(self, kind, x, order, off, cell, count):
+        """Contact pairs from the sorted grid (order, cell offsets) into self.pairs[kind]; counts in dstate."""
+        r = self.config.query_radius
+        if kind == "vt":
+            self.grun("query_vt", 0, self.n, True, x=x, faces=self.faces, order=order, offsets=off, cell=cell,
+                      fptr=self.vt_fptr, fidx=self.vt_fidx, out=self.pairs["vt"], count=self.dstate,
+                      n=self.n, radius=r, cap=self.cap["vt"])
+        else:
+            self.grun("query_ee", 0, count, True, x=x, edges=self.edges, order=order, offsets=off,
+                      cell=cell, fptr=self.ee_fptr, fidx=self.ee_fidx, out=self.pairs["ee"], count=self.dstate,
+                      n=count, radius=r, cap=self.cap["ee"], edge_eps=self.config.edge_eps)
 
     def project(self, proposed, current, gated=False):
         """DAT into self.outp; sets flags[0] (refresh). gated: run only if live (prepare rounds after the first)."""
@@ -515,11 +521,7 @@ class GpuSolver:
         if self.prescribe_pins:
             self.set_pins(self.pos, pins)
         if self.nc:
-            g.run("body_bounds", self.ngroups, bx=self.bnext, bfaces=self.bfaces, groups=self.bgroups, gb=self.gb,
-                  ng=self.ngroups)
-            g.run("body_query", self.n * self.nc, x=self.pos, bnext=self.bnext, bcur=self.bcur, bfaces=self.bfaces,
-                  groups=self.bgroups, gb=self.gb, crange=self.crange, pts=self.bpts, disp=self.bdisp, nrm=self.bnrm,
-                  n=self.n, nc=self.nc)
+            self.body_contacts()
         dt = c.dt
         damping = math.exp(-c.damping_rate * dt) if c.damping_rate else 1.0
         gstep = F32(c.gravity * dt * dt)
@@ -553,6 +555,15 @@ class GpuSolver:
             self.detect(self.cand, mode=0 if r == 0 else 1)
         if rounds < MAX_ROUNDS and not same:
             g.copy(self.live, self.status, 4, dst_off=8)  # still live: nedo would have run another round
+
+    def body_contacts(self):
+        """Closest collider point, its motion and the outward normal for every (vertex, collider component)."""
+        g = self.g
+        g.run("body_bounds", self.ngroups, bx=self.bnext, bfaces=self.bfaces, groups=self.bgroups, gb=self.gb,
+              ng=self.ngroups)
+        g.run("body_query", self.n * self.nc, x=self.pos, bnext=self.bnext, bcur=self.bcur, bfaces=self.bfaces,
+              groups=self.bgroups, gb=self.gb, crange=self.crange, pts=self.bpts, disp=self.bdisp, nrm=self.bnrm,
+              n=self.n, nc=self.nc)
 
     def _step_writes(self, body_cur, body_next, pins, attach):
         """Every per-step input upload (queue writes: they land before the step's first submit)."""

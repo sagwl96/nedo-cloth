@@ -1,83 +1,153 @@
-# nedo_portable
+# NeDO Cloth — portable
 
-A torch-free port of the NeDO cloth solver (Neural Deformable Optimizer, checkpoint `2026-12-05`)
-that runs on any GPU through WebGPU (Vulkan, Metal, D3D12: NVIDIA, AMD, Intel, Apple), on NVIDIA
-GPUs through CUDA (NVIDIA Warp kernels), and on the CPU with NumPy. It also has the NeDO Cloth
-Blender add-on, where the user selects the device.
+Bake cloth in Blender with **NeDO** (Neural Deformable Optimizer) on any computer.
+This is a port of the NeDO cloth solver (checkpoint `2026-12-05`) that needs **no PyTorch and no Triton**.
+It runs on:
 
-Runtime needs `numpy` and `wgpu` (wgpu-native); the CUDA backend also needs `warp-lang` and an
-NVIDIA driver. No torch or Triton.
+| Device | Hardware | Speed |
+|---|---|---|
+| **NVIDIA CUDA** | NVIDIA GPU, Linux or Windows | Fastest: as fast as the original NeDO |
+| **WebGPU** | Any GPU: NVIDIA, AMD, Intel, Apple (Vulkan, Metal, D3D12) | Fast |
+| **CPU** | Any computer (NumPy) | Slow: for small tests |
 
-## Layout
+You can use it in two ways: the **Blender add-on**, or the **command line**.
 
-| Path | What |
-|---|---|
-| `nedo_wgpu/` | The port. `cpu.py` = NumPy reference backend, `gpu.py` + `shaders.py` = WebGPU backend (WGSL), `cuda.py` + `cuda_kernels.py` + `cuda_net.py` = CUDA backend (Warp; fp16 tensor-core network), `devices.py` = which backends work here, `infer.py` = CLI with the same plan.yaml / rollout.npz format as nedo's `infer.py` |
-| `nedo_wgpu/weights/2026-12-05.npz` | Checkpoint converted from `.pt` (`tools/convert_checkpoint.py`, needs torch once) |
-| `nedo_cloth/` | Blender add-on (extension). Device: Auto / NVIDIA CUDA / WebGPU / CPU use the bundled port; "nedo repo (CUDA)" runs the original nedo |
-| `build_addon.sh` | Builds `dist/nedo_cloth-<ver>-<platform>.zip` for linux-x64, windows-x64, macos-arm64, macos-x64 |
-| `addon_wheels/` | wgpu, cffi, pycparser, rendercanvas, rubicon_objc wheels for Blender's Python 3.13 (Blender has numpy). `build_addon.sh` downloads the warp-lang wheels (linux-x64, windows-x64; over GitHub's 100 MB limit, so not in git) |
-| `tests/` | Parity and correctness checks (see below) |
+---
 
-## Run
+## 1. Blender add-on
 
-```bash
-PYTHONPATH=. python -m nedo_wgpu.infer --config plan.yaml --output out/ --device auto   # auto | cuda | webgpu | cpu
-```
+### Install
 
-`auto` tries CUDA, then WebGPU, then the CPU, with a warning line for each fallback.
-`python -m nedo_wgpu.devices` prints which backends work on this machine.
-The first CUDA run compiles the kernels (1-3 minutes); Warp caches them for later runs. The output folder must not exist.
+1. Get the add-on zip for your system: `nedo_cloth-0.2.0-<platform>.zip`
+   (`linux_x64`, `windows_x64`, `macos_arm64` or `macos_x64`).
+   To make the zips yourself, see [Build the add-on](#build-the-add-on).
+2. In Blender (4.2 or newer): **Edit → Preferences → Get Extensions → ⌄ (top right) → Install from Disk…**,
+   then select the zip.
 
-## Blender add-on
+All the parts the solver needs are in the zip. You do not install Python packages.
 
-```bash
-./build_addon.sh /path/to/blender
-```
+### Bake cloth
 
-Install the zip for your platform (Edit > Preferences > Get Extensions > Install from Disk).
-Physics properties > NeDO Cloth > Device:
+1. Select the cloth mesh (for example a subdivided plane).
+2. Open **Properties → Physics → NeDO Cloth**.
+3. Set the panel:
+
+   | Setting | What it does |
+   |---|---|
+   | **Device** | **Auto** (recommended) uses the fastest device that works. Click 🔍 to see which devices work on this computer. |
+   | **Colliders** | A collection with the meshes that the cloth hits. They can move, but their vertex count must stay the same. |
+   | **Pin group** | Optional vertex group. Vertices with weight > 0.5 do not move. |
+   | **Ground at Z=0** | Adds a floor. |
+   | **Substeps** | Solver steps per frame. The model was trained at 300 steps per second (10 substeps at 30 fps). |
+   | **Iterations**, **Density**, **Stretch/Area/Bend stiffness**, **Friction** | Solver and material settings. Start with the defaults. |
+   | **Cache folder** | Where the bake is written (next to the `.blend` file by default). |
+
+4. Click **Simulate with NeDO**. The status bar shows the progress. Push **Esc** to stop.
+5. When the bake is done, a **Mesh Cache** modifier plays the result. Bake again to replace it.
+
+> **First bake on NVIDIA CUDA:** the CUDA kernels are compiled once (1–3 minutes). Later bakes start at once.
+
+### Devices in the add-on
 
 | Device | Needs |
 |---|---|
-| Auto (default) | Uses the first that works: NVIDIA CUDA, WebGPU, CPU |
-| NVIDIA CUDA | NVIDIA GPU and driver, Linux or Windows. First bake compiles the kernels (1-3 minutes) |
-| WebGPU | Any GPU with Vulkan, Metal or D3D12 |
-| CPU | Nothing (slow) |
-| nedo repo (CUDA) | The nedo repo and Python set in the add-on preferences (locally or on an SSH host) |
+| Auto (default) | Nothing. It tries NVIDIA CUDA, then WebGPU, then CPU. |
+| NVIDIA CUDA | NVIDIA GPU and driver (Linux or Windows). |
+| WebGPU | A GPU with Vulkan, Metal or D3D12. |
+| CPU | Nothing (slow). |
+| nedo repo (CUDA) | The original NeDO repo and its Python, set in the add-on preferences (on this computer or on an SSH host). |
 
-The search button next to Device shows which devices work on this computer.
+---
 
-## Tests
+## 2. Command line
 
-- `tests/gpu_vs_cpu_ops.py`: WebGPU kernels against the NumPy backend (`NEDO_DEVICE=cuda` checks the CUDA backend; also for `gpu_retry_check.py`).
-- `tests/cuda_net_check.py <plan> [calls]`: CUDA fp16 network against the NumPy network, plus kernel times.
-- `tests/run_parity.sh <example> <steps> [cpu_steps]` (Tent): nedo graph on/off, port WebGPU/CUDA/CPU, then `tests/trajectory_parity.py` metrics.
-- `tests/gemm_check.py`, `tests/gpu_retry_check.py`: GEMM vs NumPy; step-retry paths vs a normal run.
-- `tests/blender_e2e.py`: headless bake through the installed extension.
-- `tests/configs/sphere-300.yaml`: timing run (13k vertices, 300 steps) that needs no nedo repo.
+```bash
+git clone https://github.com/sagwl96/nedo_portable && cd nedo_portable
+python -m pip install numpy wgpu warp-lang        # warp-lang only for NVIDIA CUDA
+python -m nedo_wgpu.devices                       # shows which devices work here
+python -m nedo_wgpu.infer --config tests/configs/sphere-300.yaml --output out/sphere --device auto
+```
 
-## Speed design (WebGPU backend)
+- `--device`: `auto` (CUDA → WebGPU → CPU), `cuda`, `webgpu` or `cpu`.
+- `--config`: a NeDO `plan.yaml` (the same format as NeDO's `infer.py`). `tests/configs/sphere-300.yaml`
+  needs no other files: 13k-vertex cloth on a sphere, 300 steps.
+- The output folder must not exist. It gets `rollout.npz` (positions of every saved step), `metrics.jsonl` and
+  `result.json` (with the run time in seconds).
 
-- One GPU→CPU readback per step. Contact detection (counting-sort grid), pair counts and the
-  DAT refresh decision stay on the GPU; kernels that depend on them use indirect dispatch written by
-  the `gate` kernel. On pair-buffer overflow or too few prepare rounds the step is restored from a
-  GPU snapshot and run again (`tests/gpu_retry_check.py` checks that this gives the normal result).
-- The steady-state step is recorded once and replayed through raw wgpu-native calls
-  (`NEDO_WGPU_REPLAY=0` turns this off).
-- Register-tiled GEMM (2/4/8 rows per thread by size, `tests/gemm_check.py`), 32-lane row reductions.
-- Energy metrics run on a worker thread with the same values.
+---
 
-## CUDA backend
+## Speed
 
-`CudaSolver` reuses the WebGPU solver's step logic. `WarpGpu` has the same interface as the WebGPU
-device: every WGSL kernel has a Warp kernel with the same name and parameters, indirect dispatch is
-a guard on the workgroup count, and the replayed step is a CUDA graph. The learned optimizer follows
-nedo's fused fp16 pipeline (`nedo/nn/fused.py`): Warp tile kernels with tensor-core fp16 matmuls,
-fp32 sums, the layer norms folded into the next weights and a fixed-point atomic mean pool.
-Tile sizes: `NEDO_CUDA_BM` (32), `NEDO_CUDA_BLOCK` (256), `NEDO_CUDA_CH` (64).
+Time for 300 steps (RTX 3080 Laptop GPU, CUDA graphs on in NeDO, the two runs one after the other).
+The trajectories agree with NeDO as closely as NeDO with and without CUDA graphs agree with each other
+(`tests/run_parity.sh`).
+
+
+| Scene | Vertices | NeDO (PyTorch + Triton) | This port, NVIDIA CUDA |
+|---|---|---|---|
+| twist | — | 1.12 s | 0.47 s |
+| two-layers | 23k | 1.98–2.00 s | 1.91–2.28 s |
+| sphere | 13k | 2.93–2.96 s | 2.84–2.92 s |
+
+How the CUDA backend is fast:
+
+- The whole step stays on the GPU, with one readback per step. The step is recorded once and replayed as a CUDA graph.
+- Contact detection: a counting-sort grid; one warp per primitive scans the 27 neighbour cells as one list.
+- Collider contacts use a BVH (`wp.Mesh`), as NeDO does.
+- The learned optimizer runs in four kernels on the tensor cores (fp16 `mma.sync`, fp32 sums), after NeDO's
+  fused Triton network. The layer norms are folded into the next weights.
+
+---
+
+## Build the add-on
+
+```bash
+./build_addon.sh /path/to/blender        # writes dist/nedo_cloth-<version>-<platform>.zip
+```
+
+The script needs internet once: it downloads the Warp wheels (they are larger than GitHub's file limit, so
+they are not in git). The other wheels are in `addon_wheels/`.
+
+---
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| NVIDIA CUDA shows ✗ | Update the NVIDIA driver. Auto then uses WebGPU. |
+| The first CUDA bake seems to stop | It compiles the kernels (1–3 minutes, once). See the log in the cache folder (`nedo.log`). |
+| "Collider vertex count changes" | Apply modifiers that add or remove vertices (for example Remesh) on the colliders. |
+| "Add a collider collection or enable the ground" | The cloth must hit something: set Colliders or turn on the ground. |
+| A bake fails | Read `<cache folder>/<object>/nedo.log`. |
+
+Advanced: `NEDO_CUDA_GROUPS` sets the maximum warps of the CUDA grid-stride kernels (default 64 per SM).
+
+---
+
+## For developers
+
+| Path | What |
+|---|---|
+| `nedo_wgpu/` | The solver. `cpu.py` = NumPy reference, `gpu.py` + `shaders.py` = WebGPU (WGSL), `cuda.py` + `cuda_kernels.py` + `cuda_net.py` = CUDA (Warp + inline CUDA), `devices.py` = device check, `infer.py` = CLI |
+| `nedo_wgpu/weights/2026-12-05.npz` | Checkpoint converted from `.pt` (`tools/convert_checkpoint.py`, needs torch once) |
+| `nedo_cloth/` | The Blender add-on |
+| `build_addon.sh`, `addon_wheels/` | Add-on build and its bundled wheels |
+| `tests/` | Checks (below) |
+
+`CudaSolver` uses the same step logic as the WebGPU solver: every WGSL kernel has a Warp kernel with the same
+name and parameters.
+
+Checks:
+
+- `tests/gpu_vs_cpu_ops.py <plan> <warm>`: GPU kernels against the NumPy backend (`NEDO_DEVICE=cuda` for CUDA).
+- `tests/gpu_retry_check.py <plan> <steps>`: the step-retry paths (buffer growth, more prepare rounds) give the normal result.
+- `tests/cuda_net_check.py <plan> [calls]`: CUDA fp16 network against the NumPy network, and kernel times.
+- `tests/gemm_check.py`: WebGPU GEMM against NumPy.
+- `tests/run_parity.sh <example> <steps>`: NeDO against this port (needs the NeDO repo), then `tests/trajectory_parity.py`.
+- `tests/blender_e2e.py`: a headless bake through the installed add-on.
 
 ## Licence
 
-Apache-2.0 (see `LICENSE`, `NOTICE`). Derived from NeDO (Apache-2.0), which contains Newton/Warp-derived
-code (Apache-2.0). The CUDA backend uses NVIDIA Warp (Apache-2.0). No code from other ports (the NeDO project-page WebGPU demo, "NeDO-Metal") was used.
+Apache-2.0 (see `LICENSE` and `NOTICE`). Derived from NeDO (Apache-2.0), which contains Newton/Warp-derived
+code (Apache-2.0). The CUDA backend uses NVIDIA Warp (Apache-2.0). No code from other ports (the NeDO
+project-page WebGPU demo, "NeDO-Metal") was used.

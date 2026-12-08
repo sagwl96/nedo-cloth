@@ -563,12 +563,9 @@ def cloth_force(x: FA, current: FA, grad: FA, sep: wp.vec3, ids: wp.vec4i, w: wp
         add(grad, ids[c], w[c] * force)
 
 
-@kernel
-def vt_grad(ga: IA, gs: int, x: FA, current: FA, faces: IA, pairs: IA, grad: FA, dstate: IA,
-            n: int, slot: int, radius: float, k: float, mu: float, eps: float):
-    i = wp.tid()
-    if ga[gs] == 0 or i >= wp.min(dstate[slot], n):
-        return
+@wp.func
+def vt_grad_one(x: FA, current: FA, faces: IA, pairs: IA, grad: FA, dstate: IA,
+            n: int, slot: int, radius: float, k: float, mu: float, eps: float, i: int):
     v = pairs[2 * i]
     f = pairs[2 * i + 1]
     ids = wp.vec4i(v, faces[3 * f], faces[3 * f + 1], faces[3 * f + 2])
@@ -578,11 +575,17 @@ def vt_grad(ga: IA, gs: int, x: FA, current: FA, faces: IA, pairs: IA, grad: FA,
 
 
 @kernel
-def ee_grad(ga: IA, gs: int, x: FA, current: FA, edges: IA, pairs: IA, grad: FA, dstate: IA,
-            n: int, slot: int, radius: float, k: float, mu: float, eps: float, edge_eps: float):
-    i = wp.tid()
-    if ga[gs] == 0 or i >= wp.min(dstate[slot], n):
+def vt_grad(ga: IA, gs: int, x: FA, current: FA, faces: IA, pairs: IA, grad: FA, dstate: IA,
+            n: int, slot: int, radius: float, k: float, mu: float, eps: float, groups: int):
+    if ga[gs] == 0:
         return
+    for i in range(wp.tid(), wp.min(dstate[slot], n), groups):  # grid-stride over the pair count
+        vt_grad_one(x, current, faces, pairs, grad, dstate, n, slot, radius, k, mu, eps, i)
+
+
+@wp.func
+def ee_grad_one(x: FA, current: FA, edges: IA, pairs: IA, grad: FA, dstate: IA,
+            n: int, slot: int, radius: float, k: float, mu: float, eps: float, edge_eps: float, i: int):
     ea = pairs[2 * i]
     eb = pairs[2 * i + 1]
     ids = wp.vec4i(edges[2 * ea], edges[2 * ea + 1], edges[2 * eb], edges[2 * eb + 1])
@@ -593,6 +596,15 @@ def ee_grad(ga: IA, gs: int, x: FA, current: FA, edges: IA, pairs: IA, grad: FA,
     s = cpee(a, b, c, d, edge_eps)
     sep = (a + s[0] * (b - a)) - (c + s[1] * (d - c))
     cloth_force(x, current, grad, sep, ids, wp.vec4(1.0 - s[0], s[0], s[1] - 1.0, -s[1]), radius, k, mu, eps)
+
+
+@kernel
+def ee_grad(ga: IA, gs: int, x: FA, current: FA, edges: IA, pairs: IA, grad: FA, dstate: IA,
+            n: int, slot: int, radius: float, k: float, mu: float, eps: float, edge_eps: float, groups: int):
+    if ga[gs] == 0:
+        return
+    for i in range(wp.tid(), wp.min(dstate[slot], n), groups):  # grid-stride over the pair count
+        ee_grad_one(x, current, edges, pairs, grad, dstate, n, slot, radius, k, mu, eps, edge_eps, i)
 
 
 @kernel
@@ -677,12 +689,9 @@ def separated(lo0: wp.vec3, hi0: wp.vec3, lo1: wp.vec3, hi1: wp.vec3):
             or hi1[0] < lo0[0] or hi1[1] < lo0[1] or hi1[2] < lo0[2])
 
 
-@kernel
-def dat_vt(ga: IA, gs: int, origin: FA, disp: FA, vb: FA, fb: FA, faces: IA, pairs: IA, frac: FA, dstate: IA,
-           n: int, slot: int, gamma: float):
-    i = wp.tid()
-    if ga[gs] == 0 or i >= wp.min(dstate[slot], n):
-        return
+@wp.func
+def dat_vt_one(origin: FA, disp: FA, vb: FA, fb: FA, faces: IA, pairs: IA, frac: FA, dstate: IA,
+           n: int, slot: int, gamma: float, i: int):
     v = pairs[2 * i]
     f = pairs[2 * i + 1]
     if separated(ld(vb, 2 * v), ld(vb, 2 * v + 1), ld(fb, 2 * f), ld(fb, 2 * f + 1)):
@@ -714,11 +723,17 @@ def dat_vt(ga: IA, gs: int, origin: FA, disp: FA, vb: FA, fb: FA, faces: IA, pai
 
 
 @kernel
-def dat_ee(ga: IA, gs: int, origin: FA, disp: FA, eb: FA, edges: IA, pairs: IA, frac: FA, dstate: IA,
-           n: int, slot: int, gamma: float):
-    i = wp.tid()
-    if ga[gs] == 0 or i >= wp.min(dstate[slot], n):
+def dat_vt(ga: IA, gs: int, origin: FA, disp: FA, vb: FA, fb: FA, faces: IA, pairs: IA, frac: FA, dstate: IA,
+           n: int, slot: int, gamma: float, groups: int):
+    if ga[gs] == 0:
         return
+    for i in range(wp.tid(), wp.min(dstate[slot], n), groups):  # grid-stride over the pair count
+        dat_vt_one(origin, disp, vb, fb, faces, pairs, frac, dstate, n, slot, gamma, i)
+
+
+@wp.func
+def dat_ee_one(origin: FA, disp: FA, eb: FA, edges: IA, pairs: IA, frac: FA, dstate: IA,
+           n: int, slot: int, gamma: float, i: int):
     ea = pairs[2 * i]
     ebi = pairs[2 * i + 1]
     if separated(ld(eb, 2 * ea), ld(eb, 2 * ea + 1), ld(eb, 2 * ebi), ld(eb, 2 * ebi + 1)):
@@ -748,6 +763,15 @@ def dat_ee(ga: IA, gs: int, origin: FA, disp: FA, eb: FA, edges: IA, pairs: IA, 
     clip(frac, a1, pa1, da1, sn, plane, gamma, eps)
     clip(frac, b0, pb0, db0, -sn, plane, gamma, eps)
     clip(frac, b1, pb1, db1, -sn, plane, gamma, eps)
+
+
+@kernel
+def dat_ee(ga: IA, gs: int, origin: FA, disp: FA, eb: FA, edges: IA, pairs: IA, frac: FA, dstate: IA,
+           n: int, slot: int, gamma: float, groups: int):
+    if ga[gs] == 0:
+        return
+    for i in range(wp.tid(), wp.min(dstate[slot], n), groups):  # grid-stride over the pair count
+        dat_ee_one(origin, disp, eb, edges, pairs, frac, dstate, n, slot, gamma, i)
 
 
 @kernel
@@ -833,73 +857,187 @@ def grid_keys(ga: IA, gs: int, x: FA, prims: IA, ext: FA, keys: IA, cell: FA,
     keys[i] = cell_key(floor3((lo + hi) * 0.5 / cs))
 
 
+LANES = {}  # kernel name -> threads per item (cooperative kernels); WarpGpu.run multiplies the launch size
+
+
+@wp.func
+def cell_run(offsets: IA, c: wp.vec3i, row: int, part: int):
+    """Sorted-primitive range of 3 x-adjacent cells (x-1..x+1) in neighbour row `row` (0..8) of cell c.
+    Keys are x + 64y + 4096z, so the 3 cells are one range, or two (`part` 0 / 1) where x wraps at 64."""
+    y = (c[1] + row % 3 - 1) & 63
+    z = (c[2] + row // 3 - 1) & 63
+    base = 64 * y + 4096 * z
+    x0 = (c[0] - 1) & 63
+    lo = int(0)
+    hi = int(0)
+    if part == 0:
+        lo = offsets[base + x0]
+        hi = offsets[base + wp.min(x0 + 3, 64)]
+    elif x0 + 3 > 64:
+        lo = offsets[base]
+        hi = offsets[base + x0 + 3 - 64]
+    return wp.vec2i(lo, hi)
+
+
 @kernel
-def query_vt(ga: IA, gs: int, x: FA, faces: IA, order: IA, offsets: IA, cell: FA, fptr: IA, fidx: IA, out: IA,
-             count: IA, n: int, radius: float, cap: int):
-    i = wp.tid()
-    if ga[gs] == 0 or i >= n:
+def pack_prims(ga: IA, gs: int, x: FA, prims: IA, order: IA, pv: IA, pc: FA, n: int, k: int):
+    """Vertex ids and coordinates of the grid-sorted primitives, structure of arrays (row r = order[r])."""
+    r = wp.tid()
+    if ga[gs] == 0 or r >= n:
         return
-    p = ld(x, i)
-    c = floor3(p / cell[0])
+    f = order[r]
+    for s in range(k):
+        v = prims[k * f + s]
+        pv[s * n + r] = v
+        for a in range(3):
+            pc[(3 * s + a) * n + r] = x[3 * v + a]
+
+
+@wp.func
+def packed(pc: FA, slot: int, r: int, n: int):
+    return wp.vec3(pc[3 * slot * n + r], pc[(3 * slot + 1) * n + r], pc[(3 * slot + 2) * n + r])
+
+
+@wp.func_native("""
+    const unsigned m = __ballot_sync(0xffffffffu, hit);
+    const int lane = threadIdx.x & 31;
+    int base = 0;
+    if (lane == 0 && m) base = atomicAdd(&count.data[slot], __popc(m));
+    base = __shfl_sync(0xffffffffu, base, 0);
+    return hit ? base + __popc(m & ((1u << lane) - 1u)) : -1;
+""")
+def warp_append(count: IA, slot: int, hit: bool) -> int:
+    """Output slot of this lane's hit (-1 if none): one atomic per warp. All 32 lanes must call it together."""
+    ...
+
+
+@wp.func_native("""
+    int v = x;
+    for (int o = 1; o < 32; o <<= 1) { const int y = __shfl_up_sync(0xffffffffu, v, o); if ((threadIdx.x & 31) >= o) v += y; }
+    return v;
+""")
+def warp_scan(x: int) -> int:
+    """Inclusive prefix sum over the 32 lanes (all lanes together)."""
+    ...
+
+
+@wp.func_native("""return __shfl_sync(0xffffffffu, x, src);""")
+def warp_get(x: int, src: int) -> int:
+    """Lane `src`'s x (all lanes together)."""
+    ...
+
+
+@wp.func
+def run_of(k: int, excl: int):
+    """Run holding flat candidate k: the last run r < 18 whose start (lane r's excl) is <= k. Warp-uniform."""
+    r = int(0)
+    for sh in range(5):
+        probe = r + (16 >> sh)
+        e = warp_get(excl, wp.min(probe, 17))
+        if probe < 18 and e <= k:
+            r = probe
+    return r
+
+
+@wp.func
+def vt_test(pv: IA, pc: FA, order: IA, fptr: IA, fidx: IA, p: wp.vec3, i: int, j: int, ok: bool, nprim: int,
+            r2: float, radius: float):
+    """Candidate face row j of vertex i: (contact, face id)."""
+    hit = False
+    f = int(0)
+    if ok:
+        pa = packed(pc, 0, j, nprim)
+        pb = packed(pc, 1, j, nprim)
+        pcc = packed(pc, 2, j, nprim)
+        g = wp.max(wp.max(wp.min(pa, wp.min(pb, pcc)) - p, p - wp.max(pa, wp.max(pb, pcc))), wp.vec3(0.0))
+        if wp.dot(g, g) < r2 and pv[j] != i and pv[nprim + j] != i and pv[2 * nprim + j] != i:
+            if triangle_distance(p, pa, pb, pcc) < radius:
+                f = order[j]
+                hit = not filtered(fptr, fidx, i, f)
+    return hit, f
+
+
+@wp.func
+def ee_test(pv: IA, pc: FA, order: IA, fptr: IA, fidx: IA, p: wp.vec3, q: wp.vec3, lo0: wp.vec3, hi0: wp.vec3,
+            a: int, b: int, row: int, j: int, ok: bool, n: int, r2: float, radius: float, edge_eps: float):
+    """Candidate edge row j of edge row `row`: (contact, (min, max) edge ids)."""
+    hit = False
+    e = wp.vec2i(0, 0)
+    if ok:
+        u = packed(pc, 0, j, n)
+        v = packed(pc, 1, j, n)
+        g = wp.max(wp.max(lo0 - wp.max(u, v), wp.min(u, v) - hi0), wp.vec3(0.0))
+        cc = pv[j]
+        d = pv[n + j]
+        if wp.dot(g, g) < r2 and a != cc and a != d and b != cc and b != d:
+            if segment_distance(p, q, u, v, edge_eps) < radius:
+                e = wp.vec2i(wp.min(order[row], order[j]), wp.max(order[row], order[j]))
+                hit = not filtered(fptr, fidx, e[0], e[1])
+    return hit, e
+
+
+# Contact queries: 32 lanes (one warp) per source. Lane r < 18 owns neighbour run r (3 x-adjacent cells); the runs
+# are flattened into one candidate range (lanes stay busy on short runs) and read from the packed sorted arrays
+# (coalesced). `groups` sources at a time (grid-stride). Loops are warp-uniform: the shuffles need all lanes.
+@kernel
+def query_vt(ga: IA, gs: int, x: FA, pv: IA, pc: FA, order: IA, offsets: IA, cell: FA, fptr: IA, fidx: IA, out: IA,
+             count: IA, n: int, nprim: int, radius: float, cap: int, groups: int):
+    t = wp.tid()
+    if ga[gs] == 0:
+        return
     r2 = (radius + 1e-6) * (radius + 1e-6)
-    for nb in range(27):  # one loop: Warp would unroll three constant 3-loops (27 copies of the body)
-        key = cell_key(c + wp.vec3i(nb % 3 - 1, (nb // 3) % 3 - 1, nb // 9 - 1))
-        for j in range(offsets[key], offsets[key + 1]):
-            f = order[j]
-            a = faces[3 * f]
-            b = faces[3 * f + 1]
-            cc = faces[3 * f + 2]
-            pa = ld(x, a)
-            pb = ld(x, b)
-            pc = ld(x, cc)
-            g = wp.max(wp.max(wp.min(pa, wp.min(pb, pc)) - p, p - wp.max(pa, wp.max(pb, pc))), wp.vec3(0.0))
-            if wp.dot(g, g) >= r2 or a == i or b == i or cc == i:
-                continue
-            if triangle_distance(p, pa, pb, pc) >= radius:
-                continue
-            if filtered(fptr, fidx, i, f):
-                continue
-            s = wp.atomic_add(count, 2, 1)
-            if s < cap:
+    lane = t % 32
+    for i in range(t // 32, n, groups):
+        p = ld(x, i)
+        rng = cell_run(offsets, floor3(p / cell[0]), wp.min(lane, 17) // 2, lane % 2)
+        ln = wp.where(lane < 18, wp.max(rng[1] - rng[0], 0), 0)
+        incl = warp_scan(ln)
+        excl = incl - ln
+        total = warp_get(incl, 31)
+        for k0 in range(0, total, 32):
+            k = k0 + lane
+            r = run_of(k, excl)
+            hit, f = vt_test(pv, pc, order, fptr, fidx, p, i, warp_get(rng[0], r) + k - warp_get(excl, r), k < total,
+                             nprim, r2, radius)
+            s = warp_append(count, 2, hit)
+            if s >= 0 and s < cap:
                 out[2 * s] = i
                 out[2 * s + 1] = f
 
 
 @kernel
-def query_ee(ga: IA, gs: int, x: FA, edges: IA, order: IA, offsets: IA, cell: FA, fptr: IA, fidx: IA, out: IA,
-             count: IA, n: int, radius: float, cap: int, edge_eps: float):
-    i = wp.tid()
-    if ga[gs] == 0 or i >= n:
+def query_ee(ga: IA, gs: int, pv: IA, pc: FA, order: IA, offsets: IA, cell: FA, fptr: IA, fidx: IA, out: IA,
+             count: IA, n: int, radius: float, cap: int, edge_eps: float, groups: int):
+    t = wp.tid()
+    if ga[gs] == 0:
         return
-    a = edges[2 * i]
-    b = edges[2 * i + 1]
-    p = ld(x, a)
-    q = ld(x, b)
-    lo0 = wp.min(p, q)
-    hi0 = wp.max(p, q)
-    c = floor3((lo0 + hi0) * 0.5 / cell[0])
     r2 = (radius + 1e-6) * (radius + 1e-6)
-    for nb in range(27):  # one loop: Warp would unroll three constant 3-loops (27 copies of the body)
-        key = cell_key(c + wp.vec3i(nb % 3 - 1, (nb // 3) % 3 - 1, nb // 9 - 1))
-        for j in range(offsets[key], offsets[key + 1]):
-            e = order[j]
-            if e <= i:
-                continue
-            cc = edges[2 * e]
-            d = edges[2 * e + 1]
-            u = ld(x, cc)
-            v = ld(x, d)
-            g = wp.max(wp.max(lo0 - wp.max(u, v), wp.min(u, v) - hi0), wp.vec3(0.0))
-            if wp.dot(g, g) >= r2 or a == cc or a == d or b == cc or b == d:
-                continue
-            if segment_distance(p, q, u, v, edge_eps) >= radius:
-                continue
-            if filtered(fptr, fidx, i, e):
-                continue
-            s = wp.atomic_add(count, 3, 1)
-            if s < cap:
-                out[2 * s] = i
-                out[2 * s + 1] = e
+    lane = t % 32
+    for row in range(t // 32, n, groups):  # sources in sorted order: candidates only after `row` (each pair once)
+        a = pv[row]
+        b = pv[n + row]
+        p = packed(pc, 0, row, n)
+        q = packed(pc, 1, row, n)
+        lo0 = wp.min(p, q)
+        hi0 = wp.max(p, q)
+        rng = cell_run(offsets, floor3((lo0 + hi0) * 0.5 / cell[0]), wp.min(lane, 17) // 2, lane % 2)
+        start = wp.max(rng[0], row + 1)
+        ln = wp.where(lane < 18, wp.max(rng[1] - start, 0), 0)
+        incl = warp_scan(ln)
+        excl = incl - ln
+        total = warp_get(incl, 31)
+        for k0 in range(0, total, 32):
+            k = k0 + lane
+            r = run_of(k, excl)
+            hit, e = ee_test(pv, pc, order, fptr, fidx, p, q, lo0, hi0, a, b, row,
+                             warp_get(start, r) + k - warp_get(excl, r), k < total, n, r2, radius, edge_eps)
+            s = warp_append(count, 3, hit)
+            if s >= 0 and s < cap:
+                out[2 * s] = e[0]
+                out[2 * s + 1] = e[1]
+
+
+LANES.update(query_vt=32, query_ee=32, vt_grad=1, ee_grad=1, dat_vt=1, dat_ee=1)
 
 
 # ---- counting sort of grid keys and dispatch gating
@@ -1124,3 +1262,132 @@ def body_query(ga: IA, gs: int, x: FA, bnext: FA, bcur: FA, bfaces: IA, groups: 
     st(pts, i, q)
     st(disp, i, (pa - ld(bcur, ia)) * u + (pb - ld(bcur, ib)) * vv + (pc - ld(bcur, ic)) * w)
     st(nrm, i, nn)
+
+
+# ---- collider closest point through Warp's BVH (as nedo BodyContactQuery in graph mode; CUDA backend only)
+F2 = wp.array2d(dtype=wp.float32)
+
+
+@wp.kernel
+def body_reset(lo: F2, hi: F2):
+    c = wp.tid()
+    for a in range(3):
+        lo[c, a] = 1.0e30
+        hi[c, a] = -1.0e30
+
+
+@wp.kernel
+def body_extent(bx: FA, verts: IA, comp: IA, lo: F2, hi: F2):
+    i = wp.tid()
+    p = ld(bx, verts[i])
+    c = comp[i]
+    for a in range(3):
+        wp.atomic_min(lo, c, a, p[a])
+        wp.atomic_max(hi, c, a, p[a])
+
+
+@wp.func
+def body_far(pts: FA, disp: FA, nrm: FA, i: int, p: wp.vec3):
+    up = wp.vec3(0.0, 1.0, 0.0)
+    st(pts, i, p - 1.0e8 * up)  # no contact: the gap is ~1e8
+    st(disp, i, wp.vec3(0.0))
+    st(nrm, i, up)
+
+
+@wp.kernel
+def body_mesh_query(x: FA, bnext: FA, bcur: FA, meshes: wp.array(dtype=wp.uint64), cfaces: IA, foff: IA, lo: F2,
+                    hi: F2, cull: float, prev: IA, pts: FA, disp: FA, nrm: FA, nc: int):
+    i = wp.tid()
+    v = i // nc
+    c = i % nc
+    p = ld(x, v)
+    if (p[0] < lo[c, 0] - cull or p[0] > hi[c, 0] + cull or p[1] < lo[c, 1] - cull or p[1] > hi[c, 1] + cull
+            or p[2] < lo[c, 2] - cull or p[2] > hi[c, 2] + cull):
+        body_far(pts, disp, nrm, i, p)
+        return
+    base = foff[c]
+    r = float(1.0e8)
+    pf = prev[i]
+    if pf >= 0:  # last step's face bounds the search radius
+        uv = ericson(ld(bnext, cfaces[3 * (base + pf)]), ld(bnext, cfaces[3 * (base + pf) + 1]),
+                     ld(bnext, cfaces[3 * (base + pf) + 2]), p)
+        q = (uv[0] * ld(bnext, cfaces[3 * (base + pf)]) + uv[1] * ld(bnext, cfaces[3 * (base + pf) + 1])
+             + (1.0 - uv[0] - uv[1]) * ld(bnext, cfaces[3 * (base + pf) + 2]))
+        r = wp.min(r, wp.length(p - q) * 1.001 + 1.0e-4)
+    res = wp.mesh_query_point_sign_parity(meshes[c], p, r)
+    if not res.result:
+        prev[i] = -1
+        body_far(pts, disp, nrm, i, p)
+        return
+    f = res.face
+    prev[i] = f
+    ia = cfaces[3 * (base + f)]
+    ib = cfaces[3 * (base + f) + 1]
+    ic = cfaces[3 * (base + f) + 2]
+    pa = ld(bnext, ia)
+    pb = ld(bnext, ib)
+    pc = ld(bnext, ic)
+    u = res.u
+    vv = res.v
+    w = 1.0 - u - vv
+    q = u * pa + vv * pb + w * pc
+    rel = p - q
+    ln = wp.length(rel)
+    nn = wp.normalize(wp.cross(pb - pa, pc - pa))
+    if ln > 1.0e-7:
+        nn = res.sign * (rel / ln)
+    st(pts, i, q)
+    st(disp, i, (pa - ld(bcur, ia)) * u + (pb - ld(bcur, ib)) * vv + (pc - ld(bcur, ic)) * w)
+    st(nrm, i, nn)
+
+
+# ---- cloth contact energy for the metrics (CUDA backend; same terms as cpu._cloth_contact)
+@wp.func
+def contact_energy(x: FA, current: FA, sep: wp.vec3, ids: wp.vec4i, w: wp.vec4, radius: float, k: float, mu: float,
+                   eps: float):
+    dist = wp.length(sep)
+    if not (dist < radius):
+        return wp.vec2(0.0)
+    pl = contact_pot(dist, radius, k)
+    if not (dist > 0.0):
+        return wp.vec2(pl[0], 0.0)
+    nn = sep / dist
+    rel = wp.vec3(0.0)
+    for c in range(4):
+        rel = rel + w[c] * (ld(x, ids[c]) - ld(current, ids[c]))
+    tg = rel - wp.dot(rel, nn) * nn
+    d = wp.length(tg)
+    load = mu * pl[1]
+    ratio = wp.min(d / eps, 1.0)
+    work = load * (d - eps / 3.0)
+    if d < eps:
+        work = load * d * ratio * (1.0 - ratio / 3.0)
+    return wp.vec2(pl[0], work)
+
+
+@wp.kernel
+def pair_energy(x: FA, current: FA, faces: IA, edges: IA, vt: IA, ee: IA, nvt: int, nee: int, radius: float,
+                k: float, mu: float, eps: float, edge_eps: float, out: wp.array(dtype=wp.float64), groups: int):
+    acc = wp.vec2(0.0)
+    for i in range(wp.tid(), nvt + nee, groups):
+        if i < nvt:
+            v = vt[2 * i]
+            f = vt[2 * i + 1]
+            ids = wp.vec4i(v, faces[3 * f], faces[3 * f + 1], faces[3 * f + 2])
+            xv = ld(x, v)
+            cl, b = tri_closest(ld(x, ids[1]), ld(x, ids[2]), ld(x, ids[3]), xv)
+            acc += contact_energy(x, current, xv - cl, ids, wp.vec4(1.0, -b[0], -b[1], -b[2]), radius, k, mu, eps)
+        else:
+            ea = ee[2 * (i - nvt)]
+            eb = ee[2 * (i - nvt) + 1]
+            ids = wp.vec4i(edges[2 * ea], edges[2 * ea + 1], edges[2 * eb], edges[2 * eb + 1])
+            a = ld(x, ids[0])
+            bb = ld(x, ids[1])
+            c = ld(x, ids[2])
+            d = ld(x, ids[3])
+            s = cpee(a, bb, c, d, edge_eps)
+            sep = (a + s[0] * (bb - a)) - (c + s[1] * (d - c))
+            acc += contact_energy(x, current, sep, ids, wp.vec4(1.0 - s[0], s[0], s[1] - 1.0, -s[1]), radius, k, mu,
+                                  eps)
+    wp.atomic_add(out, 0, wp.float64(acc[0]))
+    wp.atomic_add(out, 1, wp.float64(acc[1]))

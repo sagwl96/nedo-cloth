@@ -1,5 +1,5 @@
-"""CUDA (Warp fp16 tile) learned optimizer vs the NumPy float32 network on one state, plus kernel times.
-usage: tests/cuda_net_check.py <plan.yaml> [calls]   (NEDO_CUDA_BM / _BLOCK / _CH pick the tile sizes)"""
+"""CUDA (fp16 tensor-core) learned optimizer vs the NumPy float32 network on one state, plus kernel times.
+usage: tests/cuda_net_check.py <plan.yaml> [calls]"""
 import sys
 from pathlib import Path
 
@@ -35,14 +35,15 @@ wp.synchronize()
 upd = args[8].numpy().reshape(-1, 3) - cand
 ls_new = args[7].numpy()
 err = np.abs(upd - upd_ref).max() / np.abs(upd_ref).max()
-print(f"BM {cuda_net.BM} BLOCK {cuda_net.BLOCK} CH {cuda_net.CH}: update rel err {err:.2e}, "
+print(f"update rel err {err:.2e}, "
       f"log_scale err {np.abs(ls_new - ls_ref.ravel()).max():.2e}")
 with wp.ScopedTimer("net", cuda_filter=wp.TIMING_KERNEL, report_func=lambda *a, **k: None, synchronize=True) as tm:
     for _ in range(calls):
         net(*args)
-agg = {}
+agg = {}  # fastest launch of each kernel: robust when the GPU is shared
 for r in tm.timing_results:
-    agg[r.name.split("kernel ")[-1].rsplit("_", 1)[0]] = agg.get(r.name.split("kernel ")[-1].rsplit("_", 1)[0], 0) + r.elapsed
-print(f"  network {sum(agg.values()) / calls * 1000:.0f} us per call: "
-      + ", ".join(f"{k} {v / calls * 1000:.0f}" for k, v in sorted(agg.items(), key=lambda kv: -kv[1])))
+    agg.setdefault(r.name.split("kernel ")[-1].rsplit("_", 1)[0], []).append(r.elapsed)
+agg = {k: min(v) * 1000 for k, v in agg.items()}
+print(f"  network {sum(agg.values()):.0f} us per call (fastest launches): "
+      + ", ".join(f"{k} {v:.0f}" for k, v in sorted(agg.items(), key=lambda kv: -kv[1])))
 assert err < 2e-2, err
