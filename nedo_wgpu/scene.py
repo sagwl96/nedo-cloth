@@ -51,6 +51,8 @@ class Scene:
     bodies: np.ndarray | None = None
     body_faces_without_hands: np.ndarray | None = None
     pin_mask: np.ndarray | None = None
+    face_material: dict | None = None        # add-on extension: per-face tri_ke / tri_ka / edge_ke / density
+    vertex_friction: np.ndarray | None = None  # add-on extension: per-vertex cloth-body friction
     prescribe_before_step: bool = False
     body_fn: Callable | None = None
     pins_fn: Callable | None = None
@@ -82,23 +84,38 @@ class Scene:
                 scene.attachment_barycentric = f32(g["barycentric"])
                 scene.attachment_offsets = f32(g["local_offset"])
             if "pin_mask" in g and g["pin_mask"].any():
-                # Blender add-on extension: static pins hold their start position.
+                # Blender add-on extension: pins hold their start position, or follow pin_positions
+                # (one row per body timestamp, linear in between).
                 scene.pin_mask = g["pin_mask"].astype(bool)
-                targets = positions[scene.pin_mask].copy()
-                scene.pins_fn = lambda _t: targets
+                if "pin_positions" in g:
+                    frames = f32(g["pin_positions"])
+                    scene.pins_fn = lambda t: scene.interpolate(frames, t)
+                else:
+                    targets = positions[scene.pin_mask].copy()
+                    scene.pins_fn = lambda _t: targets
+            names = {"face_tri_ke": "tri_ke", "face_tri_ka": "tri_ka", "face_edge_ke": "edge_ke", "face_density": "density"}
+            if any(k in g for k in names):
+                scene.face_material = {v: g[k].astype(np.float64) for k, v in names.items() if k in g}
+            if "vertex_friction" in g:
+                scene.vertex_friction = f32(g["vertex_friction"])
         return scene
+
+    def interpolate(self, frames, time):
+        """Value of per-timestamp `frames` at solver time `time` (same timing as body_at)."""
+        if len(frames) == 1:
+            return frames[0]
+        time = self.times[0] + time
+        last = min(len(self.times), len(frames)) - 2  # hold_seconds adds a time with no pin frame: hold the last
+        index = min(max(int(np.searchsorted(self.times, time, side="right")) - 1, 0), last)
+        span = float(self.times[index + 1] - self.times[index])
+        fraction = 0.0 if span <= 0.0 else min(max(float(time - self.times[index]) / span, 0.0), 1.0)
+        a, b = frames[index], frames[index + 1]
+        return (a + np.float32(fraction) * (b - a)).astype(np.float32)
 
     def body_at(self, time):
         if self.body_fn is not None:
             return self.body_fn(time)
-        if len(self.bodies) == 1:
-            return self.bodies[0]
-        time = self.times[0] + time
-        index = min(max(int(np.searchsorted(self.times, time, side="right")) - 1, 0), len(self.times) - 2)
-        span = float(self.times[index + 1] - self.times[index])
-        fraction = 0.0 if span <= 0.0 else min(max(float(time - self.times[index]) / span, 0.0), 1.0)
-        a, b = self.bodies[index], self.bodies[index + 1]
-        return (a + np.float32(fraction) * (b - a)).astype(np.float32)
+        return self.interpolate(self.bodies, time)
 
     def pins_at(self, time):
         return None if self.pins_fn is None else self.pins_fn(time)

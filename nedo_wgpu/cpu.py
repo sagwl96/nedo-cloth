@@ -25,11 +25,6 @@ def scatter(n, ids, values):
     return out
 
 
-def stretching_coefficients(material):
-    bulk = material.tri_ka + material.tri_ke
-    slope = (bulk * (1e-10 - 1) - material.tri_ke) / 2e-10
-    return bulk, slope
-
 
 # ---------------------------------------------------------------- contact pairs
 class Pairs:
@@ -104,23 +99,22 @@ class Energy:
             value, load = contact_potential(gap, F32(r), F32(k))
             on = load > 0
             rel = x - current - disp[:, c]
-            fv, fg = friction_work(rel, n, F32(mu) * load, eps)
+            fv, fg = friction_work(rel, n, np.asarray(mu, F32) * load, eps)
             energy += np.where(on, value, 0)
             work += np.where(on, fv, 0)
             grad += np.where(on[:, None], -load[:, None] * n + fg, 0)
         return energy, work, grad
 
     def gradient(self, x, inertial, current, body, pairs, body_k=None, cloth_k=None):
-        m, c, mat = self.model, self.model.config, self.model.material
+        m, c = self.model, self.model.config
         p = self._params(body_k, cloth_k)
         mass = m.vertex_mass[:, None]
         g = mass * (x - inertial) / F32(c.dt * c.dt)
         g[:, 1] += F32(c.gravity) * m.vertex_mass
-        g += self._body_terms(x, current, body, p["body_k"], mat.friction, p["eps"])[2]
-        bulk, slope = stretching_coefficients(mat)
-        f = m.faces
+        g += self._body_terms(x, current, body, p["body_k"], m.vertex_friction, p["eps"])[2]
+        f, fs = m.faces, m.face_stiffness
         g1, g2 = stretching(x[f[:, 1]] - x[f[:, 0]], x[f[:, 2]] - x[f[:, 0]], m.dm_inverse, m.face_area,
-                            F32(mat.tri_ke), F32(bulk), slope)
+                            fs[:, 0], fs[:, 1], fs[:, 2])
         n = len(x)
         g += scatter(n, f, np.stack((-g1 - g2, g1, g2), 1))
         h = m.hinges
@@ -154,18 +148,17 @@ class Energy:
         return values, grad
 
     def evaluate(self, x, inertial, current, body, pairs, body_k=None, cloth_k=None):
-        m, c, mat = self.model, self.model.config, self.model.material
+        m, c = self.model, self.model.config
         p = self._params(body_k, cloth_k)
         d = x - inertial
         terms = dict.fromkeys(TERM_NAMES, 0.0)
         terms["inertia"] = float((m.vertex_mass * dot(d, d)).sum() / (2 * c.dt * c.dt))
         terms["gravity"] = float((c.gravity * m.vertex_mass * x[:, 1]).sum())
-        be, bw, _ = self._body_terms(x, current, body, p["body_k"], mat.friction, p["eps"])
+        be, bw, _ = self._body_terms(x, current, body, p["body_k"], m.vertex_friction, p["eps"])
         terms["body_contact"], terms["body_friction"] = float(be.sum()), float(bw.sum())
-        bulk, slope = stretching_coefficients(mat)
-        f = m.faces
+        f, fs = m.faces, m.face_stiffness
         terms["stretching"] = float(stretching(x[f[:, 1]] - x[f[:, 0]], x[f[:, 2]] - x[f[:, 0]], m.dm_inverse,
-                                               m.face_area, F32(mat.tri_ke), F32(bulk), slope, values=True).sum())
+                                               m.face_area, fs[:, 0], fs[:, 1], fs[:, 2], values=True).sum())
         h = m.hinges
         terms["bending"] = float(bending(x[h[:, 0]], x[h[:, 1]], x[h[:, 2]], x[h[:, 3]], m.bending_weight,
                                          values=True).sum())

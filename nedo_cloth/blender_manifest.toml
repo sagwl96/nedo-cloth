@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "nedo_cloth"
-version = "0.2.0"
+version = "0.3.0"
 name = "NeDO Cloth"
 tagline = "Bake cloth with the Neural Deformable Optimizer"
 maintainer = "sagwl96"

@@ -190,6 +190,7 @@ def friction_work(relative, normal, load, epsilon):
 
 
 def stretching(a, b, dm, area, mu, bulk, slope, values=False):
+    """mu, bulk, slope: per-face (F,) arrays."""
     dm00, dm10, dm01, dm11 = dm[:, 0, 0, None], dm[:, 1, 0, None], dm[:, 0, 1, None], dm[:, 1, 1, None]
     f0, f1 = a * dm00 + b * dm10, a * dm01 + b * dm11
     cr = cross(f0, f1)
@@ -201,8 +202,8 @@ def stretching(a, b, dm, area, mu, bulk, slope, values=False):
         density = density + np.where(tiny, slope * (det - F32(1e-20)), 0)
         return area * density
     deriv = np.where(tiny, F32(slope), (bulk * (ratio - 1) - mu) / (2 * ratio))[:, None]
-    p0 = area[:, None] * (mu * f0 + 2 * deriv * cross(f1, cr))
-    p1 = area[:, None] * (mu * f1 + 2 * deriv * cross(cr, f0))
+    p0 = area[:, None] * (mu[:, None] * f0 + 2 * deriv * cross(f1, cr))
+    p1 = area[:, None] * (mu[:, None] * f1 + 2 * deriv * cross(cr, f0))
     return p0 * dm00 + p1 * dm01, p0 * dm10 + p1 * dm11
 
 

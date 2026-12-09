@@ -443,13 +443,14 @@ def set_pins(ga: IA, gs: int, x: FA, ids: IA, pins: FA, n: int):
 
 
 @kernel
-def vertex_grad(ga: IA, gs: int, x: FA, inertial: FA, current: FA, mass: FA, bpts: FA, bdisp: FA, bnrm: FA, grad: FA,
-                n: int, nc: int, dt: float, gravity: float, radius: float, k: float, mu: float, eps: float):
+def vertex_grad(ga: IA, gs: int, x: FA, inertial: FA, current: FA, vmat: FA, bpts: FA, bdisp: FA, bnrm: FA, grad: FA,
+                n: int, nc: int, dt: float, gravity: float, radius: float, k: float, eps: float):
     i = wp.tid()
     if ga[gs] == 0 or i >= n:
         return
     xi = ld(x, i)
-    m = mass[i]
+    m = vmat[2 * i]
+    mu = vmat[2 * i + 1]
     g = m * (xi - ld(inertial, i)) / (dt * dt)
     g[1] = g[1] + gravity * m
     for c in range(nc):
@@ -464,8 +465,8 @@ def vertex_grad(ga: IA, gs: int, x: FA, inertial: FA, current: FA, mass: FA, bpt
 
 
 @kernel
-def elastic_grad(ga: IA, gs: int, x: FA, faces: IA, dm: FA, area: FA, hinges: IA, bw: FA, grad: FA,
-                 nf: int, nh: int, mu: float, bulk: float, slope: float):
+def elastic_grad(ga: IA, gs: int, x: FA, faces: IA, dm: FA, area: FA, fmat: FA, hinges: IA, bw: FA, grad: FA,
+                 nf: int, nh: int):
     i = wp.tid()
     if ga[gs] == 0:
         return
@@ -485,9 +486,10 @@ def elastic_grad(ga: IA, gs: int, x: FA, faces: IA, dm: FA, area: FA, hinges: IA
         cr = wp.cross(f0, f1)
         det = wp.dot(cr, cr)
         ratio = wp.sqrt(wp.max(det, 1e-20))
-        der = (bulk * (ratio - 1.0) - mu) / (2.0 * ratio)
+        mu = fmat[3 * i]
+        der = (fmat[3 * i + 1] * (ratio - 1.0) - mu) / (2.0 * ratio)
         if det < 1e-20:
-            der = slope
+            der = fmat[3 * i + 2]
         ar = area[i]
         p0 = ar * (mu * f0 + 2.0 * der * wp.cross(f1, cr))
         p1 = ar * (mu * f1 + 2.0 * der * wp.cross(cr, f0))

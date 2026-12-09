@@ -19,6 +19,8 @@ class Model:
     dm_inverse: np.ndarray      # (F,2,2) f32
     face_area: np.ndarray       # (F,) f32
     vertex_mass: np.ndarray     # (N,) f32
+    face_stiffness: np.ndarray  # (F,3) f32: stretch mu (tri_ke), bulk, slope of each face
+    vertex_friction: np.ndarray  # (N,) f32: cloth-body friction of each vertex
     rest_edge_length: np.ndarray
     pinned: np.ndarray          # (N,) bool
     vt_filter: np.ndarray       # sorted int64 keys v * F + f
@@ -154,7 +156,9 @@ def stitch_contact_filter_keys(faces, edges, n, rings, indices, ratios):
 
 
 def build_model(rest, faces, material: Material, config: PhysicsConfig, *,
-                pinned=None, stitches=None, filter_rings=2) -> Model:
+                pinned=None, stitches=None, filter_rings=2, face_material=None, vertex_friction=None) -> Model:
+    """face_material: optional per-face arrays {tri_ke, tri_ka, edge_ke, density} (default: the Material scalars);
+    vertex_friction: optional per-vertex cloth-body friction (default: material.friction)."""
     rest = np.asarray(rest, np.float32)
     faces = np.asarray(faces, np.int64)
     tri = rest[faces].astype(np.float64)
@@ -170,7 +174,11 @@ def build_model(rest, faces, material: Material, config: PhysicsConfig, *,
     b0 = normalize(first)
     b1 = normalize(np.cross(normalize(cross), b0))
     dm = np.stack((b0, b1), -2) @ np.stack((first, second), -1)
-    vertex_area = np.bincount(faces.ravel(), np.repeat(area / 3, 3), minlength=len(rest))
+    fm = {k: np.broadcast_to(np.asarray((face_material or {}).get(k, getattr(material, k)), np.float64), area.shape)
+          for k in ("tri_ke", "tri_ka", "edge_ke", "density")}
+    vertex_mass = np.bincount(faces.ravel(), np.repeat(area * fm["density"] / 3, 3), minlength=len(rest))
+    bulk = fm["tri_ka"] + fm["tri_ke"]
+    slope = (bulk * (1e-10 - 1) - fm["tri_ke"]) / 2e-10
 
     edges, face_pairs, shared = mesh_topology(faces)
     hinge_faces = faces[face_pairs]  # (H,2,3)
@@ -178,6 +186,7 @@ def build_model(rest, faces, material: Material, config: PhysicsConfig, *,
     opposite = hinge_faces[mask].reshape(-1, 2)
     hinges = np.concatenate((opposite, shared), 1)
     hinge_length = np.linalg.norm(rest[shared[:, 1]] - rest[shared[:, 0]], axis=-1)
+    hinge_ke = fm["edge_ke"][face_pairs].mean(1) if len(face_pairs) else np.zeros(0)
 
     if stitches is not None and len(stitches[0]):
         vt, ee = stitch_contact_filter_keys(faces, edges, len(rest), filter_rings, *stitches)
@@ -188,10 +197,13 @@ def build_model(rest, faces, material: Material, config: PhysicsConfig, *,
         faces=faces.astype(np.int32),
         edges=edges.astype(np.int32),
         hinges=hinges.astype(np.int32),
-        bending_weight=(material.edge_ke * hinge_length).astype(np.float32),
+        bending_weight=(hinge_ke * hinge_length).astype(np.float32),
         dm_inverse=np.linalg.inv(dm).astype(np.float32),
         face_area=area.astype(np.float32),
-        vertex_mass=(vertex_area * material.density).astype(np.float32),
+        vertex_mass=vertex_mass.astype(np.float32),
+        face_stiffness=np.stack((fm["tri_ke"], bulk, slope), 1).astype(np.float32),
+        vertex_friction=np.broadcast_to(np.asarray(material.friction if vertex_friction is None else vertex_friction,
+                                                   np.float32), (len(rest),)).copy(),
         rest_edge_length=np.linalg.norm(rest[edges[:, 1]] - rest[edges[:, 0]], axis=-1).astype(np.float32),
         pinned=np.zeros(len(rest), bool) if pinned is None else np.asarray(pinned, bool).copy(),
         vt_filter=vt,

@@ -59,8 +59,15 @@ def selftest_ops(model, weights, cand, inert, x, body, pairs, grad_ref, net_ref,
 
 plan_path, warm, scale = Path(sys.argv[1]), int(sys.argv[2]), float(sys.argv[3]) if len(sys.argv) > 3 else 1.0
 plan, config, scene = load_plan_and_scene(plan_path)
+mixed = {}
+if os.environ.get("NEDO_MIXED_MATERIAL"):  # per-face material / per-vertex friction (add-on per-object material)
+    rng = np.random.default_rng(0)
+    nf, mat = len(scene.faces), config.material
+    mixed = dict(face_material={k: getattr(mat, k) * rng.uniform(0.5, 2.0, nf) for k in ("tri_ke", "tri_ka", "edge_ke", "density")},
+                 vertex_friction=rng.uniform(0.1, 1.0, len(scene.rest)))
+    print("mixed per-face material")
 model = build_model(scene.rest, scene.faces, config.material, config.physics, pinned=scene.pin_mask,
-                    filter_rings=config.solver.filter_rings)
+                    filter_rings=config.solver.filter_rings, **mixed)
 w = load_weights(DEFAULT_WEIGHTS)
 dt = config.physics.dt
 s = Solver(model, w, scene.body_faces, scene.body_at(0), config.solver)

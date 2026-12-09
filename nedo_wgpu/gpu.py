@@ -260,12 +260,13 @@ class GpuSolver:
         self.initial_scale = 1e-4
         m, mat, c = model, model.material, model.config
         self.mu_cloth = mat.friction if mat.cloth_friction is None else mat.cloth_friction
-        self.bulk, self.slope = cpu.stretching_coefficients(mat)
         self.eps = float(F32(c.friction_eps * c.dt))
 
         b = g.buf
         self.faces, self.edges, self.hinges = b(m.faces, dtype=np.uint32), b(m.edges, dtype=np.uint32), b(m.hinges, dtype=np.uint32)
-        self.dm, self.area, self.bw, self.mass = b(m.dm_inverse.reshape(-1, 4)), b(m.face_area), b(m.bending_weight), b(m.vertex_mass)
+        self.dm, self.area, self.bw = b(m.dm_inverse.reshape(-1, 4)), b(m.face_area), b(m.bending_weight)
+        self.vmat = b(np.stack((m.vertex_mass, m.vertex_friction), 1))  # per vertex: mass, body friction
+        self.fmat = b(m.face_stiffness)  # per face: stretch mu, bulk, slope
         self.pinned = b(m.pinned.astype(np.uint32), dtype=np.uint32)
         self.pin_buf = b(self.pin_ids, dtype=np.uint32)
         self.pins = b(nbytes=12 * max(len(self.pin_ids), 1))
@@ -448,12 +449,11 @@ class GpuSolver:
     def gradient(self, x):
         g, m, c = self.g, self.model, self.model.config
         body = (self.bpts, self.bdisp, self.bnrm) if self.nc else (self.dummy,) * 3
-        g.run("vertex_grad", self.n, x=x, inertial=self.inertial, current=self.pos, mass=self.mass, bpts=body[0],
+        g.run("vertex_grad", self.n, x=x, inertial=self.inertial, current=self.pos, vmat=self.vmat, bpts=body[0],
               bdisp=body[1], bnrm=body[2], grad=self.grad, n=self.n, nc=self.nc, dt=c.dt, gravity=c.gravity,
-              radius=c.body_contact_radius, k=c.body_contact_stiffness, mu=m.material.friction, eps=self.eps)
+              radius=c.body_contact_radius, k=c.body_contact_stiffness, eps=self.eps)
         g.run("elastic_grad", max(len(m.faces), len(m.hinges)), x=x, faces=self.faces, dm=self.dm, area=self.area,
-              hinges=self.hinges, bw=self.bw, grad=self.grad, nf=len(m.faces), nh=len(m.hinges),
-              mu=m.material.tri_ke, bulk=self.bulk, slope=self.slope)
+              fmat=self.fmat, hinges=self.hinges, bw=self.bw, grad=self.grad, nf=len(m.faces), nh=len(m.hinges))
         if c.cloth_contact_stiffness != 0.0:
             common = dict(x=x, current=self.pos, grad=self.grad, radius=c.cloth_contact_radius,
                           k=c.cloth_contact_stiffness, mu=self.mu_cloth, eps=self.eps)

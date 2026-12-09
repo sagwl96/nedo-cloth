@@ -290,13 +290,14 @@ kernel("axpy3", [("out", "fw"), ("a", "f"), ("b", "f")], [("n", "u32"), ("sa", "
 
 # ---- energy gradient
 kernel("vertex_grad",
-       [("x", "f"), ("inertial", "f"), ("current", "f"), ("mass", "f"), ("bpts", "f"), ("bdisp", "f"),
+       [("x", "f"), ("inertial", "f"), ("current", "f"), ("vmat", "f"), ("bpts", "f"), ("bdisp", "f"),
         ("bnrm", "f"), ("grad", "fa")],
        [("n", "u32"), ("nc", "u32"), ("dt", "f32"), ("gravity", "f32"), ("radius", "f32"), ("k", "f32"),
-        ("mu", "f32"), ("eps", "f32")], """
+        ("eps", "f32")], """
     if (i >= P.n) { return; }
     let xi = ld_x(i);
-    let m = mass[i];
+    let m = vmat[2u * i];
+    let mu = vmat[2u * i + 1u];
     var g = m * (xi - ld_inertial(i)) / (P.dt * P.dt);
     g.y += P.gravity * m;
     for (var c = 0u; c < P.nc; c++) {
@@ -306,7 +307,7 @@ kernel("vertex_grad",
         let pl = contact_pot(gap, P.radius, P.k);
         if (pl.y > 0.0) {
             g -= pl.y * n;
-            let fw = friction_work(xi - ld_current(i) - ld_bdisp(s), n, P.mu * pl.y, P.eps);
+            let fw = friction_work(xi - ld_current(i) - ld_bdisp(s), n, mu * pl.y, P.eps);
             g += fw.g;
         }
     }
@@ -314,8 +315,9 @@ kernel("vertex_grad",
 """, vec3=("x", "inertial", "current", "bpts", "bdisp", "bnrm", "grad"))
 
 kernel("elastic_grad",
-       [("x", "f"), ("faces", "u"), ("dm", "f"), ("area", "f"), ("hinges", "u"), ("bw", "f"), ("grad", "fa")],
-       [("nf", "u32"), ("nh", "u32"), ("mu", "f32"), ("bulk", "f32"), ("slope", "f32")], """
+       [("x", "f"), ("faces", "u"), ("dm", "f"), ("area", "f"), ("fmat", "f"), ("hinges", "u"), ("bw", "f"),
+        ("grad", "fa")],
+       [("nf", "u32"), ("nh", "u32")], """
     if (i < P.nf) {
         let a = faces[3u * i]; let b = faces[3u * i + 1u]; let c = faces[3u * i + 2u];
         let xa = ld_x(a);
@@ -325,11 +327,12 @@ kernel("elastic_grad",
         let cr = cross(f0, f1);
         let det = dot(cr, cr);
         let ratio = sqrt(max(det, 1e-20));
-        var der = (P.bulk * (ratio - 1.0) - P.mu) / (2.0 * ratio);
-        if (det < 1e-20) { der = P.slope; }
+        let mu = fmat[3u * i]; let bulk = fmat[3u * i + 1u];
+        var der = (bulk * (ratio - 1.0) - mu) / (2.0 * ratio);
+        if (det < 1e-20) { der = fmat[3u * i + 2u]; }
         let ar = area[i];
-        let p0 = ar * (P.mu * f0 + 2.0 * der * cross(f1, cr));
-        let p1 = ar * (P.mu * f1 + 2.0 * der * cross(cr, f0));
+        let p0 = ar * (mu * f0 + 2.0 * der * cross(f1, cr));
+        let p1 = ar * (mu * f1 + 2.0 * der * cross(cr, f0));
         let g1 = p0 * d00 + p1 * d01; let g2 = p0 * d10 + p1 * d11;
         add_grad(a, -g1 - g2); add_grad(b, g1); add_grad(c, g2);
     }

@@ -62,7 +62,8 @@ def run_rollout(config_path, output_dir, weights_path=DEFAULT_WEIGHTS, device="a
         collision_faces = scene.body_faces_without_hands
     stitches = (scene.stitch_indices, scene.stitch_ratios) if len(scene.stitch_indices) else None
     model = build_model(scene.rest, scene.faces, config.material, config.physics, pinned=scene.pin_mask,
-                        stitches=stitches, filter_rings=config.solver.filter_rings)
+                        stitches=stitches, filter_rings=config.solver.filter_rings,
+                        face_material=scene.face_material, vertex_friction=scene.vertex_friction)
     att_k = plan.get("attachment_stiffness", 0.0)
     att_ids = scene.attachment_ids if att_k else scene.attachment_ids[:0]
     stitch = None
