@@ -1,0 +1,392 @@
+{
+ "drape_small": {
+  "BLENDER": {
+   "seconds": 3.24,
+   "ms_per_frame": 54.0,
+   "vertices": 1681,
+   "worst": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 17,
+    "stretch_p99": 1.1193773746490479,
+    "stretch_max": 1.3805431127548218
+   },
+   "last": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 0,
+    "stretch_p99": 1.0534470081329346,
+    "stretch_max": 1.1648259162902832
+   }
+  },
+  "BLENDER_HQ": {
+   "seconds": 10.88,
+   "ms_per_frame": 181.3,
+   "vertices": 1681,
+   "worst": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 2,
+    "stretch_p99": 1.0116173028945923,
+    "stretch_max": 1.0360519886016846
+   },
+   "last": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 0,
+    "stretch_p99": 1.0045626163482666,
+    "stretch_max": 1.023065447807312
+   }
+  },
+  "NVIDIA": {
+   "seconds": 2.33,
+   "ms_per_frame": 38.9,
+   "vertices": 1681,
+   "worst": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 11,
+    "stretch_p99": 1.1231918334960938,
+    "stretch_max": 1.1795419454574585
+   },
+   "last": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 4,
+    "stretch_p99": 1.0374305248260498,
+    "stretch_max": 1.041941523551941
+   }
+  },
+  "WEBGPU": {
+   "seconds": 5.56,
+   "ms_per_frame": 92.6,
+   "vertices": 1681,
+   "worst": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 6,
+    "stretch_p99": 1.1210747957229614,
+    "stretch_max": 1.1738485097885132
+   },
+   "last": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 5,
+    "stretch_p99": 1.0380584001541138,
+    "stretch_max": 1.044755458831787
+   }
+  }
+ },
+ "drape_large": {
+  "BLENDER": {
+   "seconds": 38.45,
+   "ms_per_frame": 640.8,
+   "vertices": 16641,
+   "worst": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 155,
+    "stretch_p99": 1.2126305103302002,
+    "stretch_max": 1.9026702642440796
+   },
+   "last": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 155,
+    "stretch_p99": 1.0921269655227661,
+    "stretch_max": 1.3753232955932617
+   }
+  },
+  "BLENDER_HQ": {
+   "seconds": 137.92,
+   "ms_per_frame": 2298.7,
+   "vertices": 16641,
+   "worst": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 0,
+    "stretch_p99": 1.0726187229156494,
+    "stretch_max": 1.2024142742156982
+   },
+   "last": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 0,
+    "stretch_p99": 1.0405012369155884,
+    "stretch_max": 1.1812554597854614
+   }
+  },
+  "NVIDIA": {
+   "seconds": 7.49,
+   "ms_per_frame": 124.8,
+   "vertices": 16641,
+   "worst": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 4,
+    "stretch_p99": 1.1077349185943604,
+    "stretch_max": 1.2507903575897217
+   },
+   "last": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 4,
+    "stretch_p99": 1.0404515266418457,
+    "stretch_max": 1.0643625259399414
+   }
+  },
+  "WEBGPU": {
+   "seconds": 21.79,
+   "ms_per_frame": 363.1,
+   "vertices": 16641,
+   "worst": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 4,
+    "stretch_p99": 1.106317400932312,
+    "stretch_max": 1.1730293035507202
+   },
+   "last": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 0,
+    "stretch_p99": 1.0390344858169556,
+    "stretch_max": 1.06273353099823
+   }
+  }
+ },
+ "table": {
+  "BLENDER": {
+   "seconds": 5.2,
+   "ms_per_frame": 86.7,
+   "vertices": 4225,
+   "worst": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 59,
+    "stretch_p99": 1.2496514320373535,
+    "stretch_max": 1.6227190494537354
+   },
+   "last": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 0,
+    "stretch_p99": 1.1251699924468994,
+    "stretch_max": 1.4214266538619995
+   }
+  },
+  "BLENDER_HQ": {
+   "seconds": 17.67,
+   "ms_per_frame": 294.6,
+   "vertices": 4225,
+   "worst": {
+    "inside_max_mm": 0.002108405577018857,
+    "inside_verts": 0,
+    "crossings": 0,
+    "stretch_p99": 1.0361958742141724,
+    "stretch_max": 1.0953024625778198
+   },
+   "last": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 0,
+    "stretch_p99": 1.018099069595337,
+    "stretch_max": 1.0647644996643066
+   }
+  },
+  "NVIDIA": {
+   "seconds": 2.61,
+   "ms_per_frame": 43.6,
+   "vertices": 4225,
+   "worst": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 6,
+    "stretch_p99": 1.0906028747558594,
+    "stretch_max": 1.1663762331008911
+   },
+   "last": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 2,
+    "stretch_p99": 1.0396547317504883,
+    "stretch_max": 1.0748436450958252
+   }
+  },
+  "WEBGPU": {
+   "seconds": 6.18,
+   "ms_per_frame": 103.0,
+   "vertices": 4225,
+   "worst": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 3,
+    "stretch_p99": 1.0951132774353027,
+    "stretch_max": 1.1638692617416382
+   },
+   "last": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 0,
+    "stretch_p99": 1.0370988845825195,
+    "stretch_max": 1.074856162071228
+   }
+  }
+ },
+ "two_layers": {
+  "BLENDER": {
+   "seconds": 9.98,
+   "ms_per_frame": 166.3,
+   "vertices": 8450,
+   "worst": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 16388,
+    "stretch_p99": 1.1246156692504883,
+    "stretch_max": 1.514070987701416
+   },
+   "last": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 13305,
+    "stretch_p99": 1.0675597190856934,
+    "stretch_max": 1.2111338376998901
+   }
+  },
+  "BLENDER_HQ": {
+   "seconds": 34.8,
+   "ms_per_frame": 580.0,
+   "vertices": 8450,
+   "worst": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 12238,
+    "stretch_p99": 1.0162972211837769,
+    "stretch_max": 1.1115885972976685
+   },
+   "last": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 11083,
+    "stretch_p99": 1.0092973709106445,
+    "stretch_max": 1.0567550659179688
+   }
+  },
+  "NVIDIA": {
+   "seconds": 4.28,
+   "ms_per_frame": 71.3,
+   "vertices": 8450,
+   "worst": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 29,
+    "stretch_p99": 1.1210280656814575,
+    "stretch_max": 1.1761361360549927
+   },
+   "last": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 1,
+    "stretch_p99": 1.040454626083374,
+    "stretch_max": 1.0725476741790771
+   }
+  },
+  "WEBGPU": {
+   "seconds": 11.32,
+   "ms_per_frame": 188.7,
+   "vertices": 8450,
+   "worst": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 12,
+    "stretch_p99": 1.1179695129394531,
+    "stretch_max": 1.1858835220336914
+   },
+   "last": {
+    "inside_max_mm": 0.0,
+    "inside_verts": 0,
+    "crossings": 8,
+    "stretch_p99": 1.0417755842208862,
+    "stretch_max": 1.0756402015686035
+   }
+  }
+ },
+ "pile": {
+  "BLENDER": {
+   "seconds": 11.89,
+   "ms_per_frame": 198.1,
+   "vertices": 9409,
+   "worst": {
+    "inside_max_mm": 44.460731506347656,
+    "inside_verts": 94,
+    "crossings": 368,
+    "stretch_p99": 1.3275986909866333,
+    "stretch_max": 4.086274147033691
+   },
+   "last": {
+    "inside_max_mm": 20.33287239074707,
+    "inside_verts": 19,
+    "crossings": 198,
+    "stretch_p99": 1.1183258295059204,
+    "stretch_max": 3.068394899368286
+   }
+  },
+  "BLENDER_HQ": {
+   "seconds": 35.44,
+   "ms_per_frame": 590.6,
+   "vertices": 9409,
+   "worst": {
+    "inside_max_mm": 35.36301803588867,
+    "inside_verts": 10,
+    "crossings": 2,
+    "stretch_p99": 1.0343902111053467,
+    "stretch_max": 2.426316499710083
+   },
+   "last": {
+    "inside_max_mm": 13.752758026123047,
+    "inside_verts": 2,
+    "crossings": 2,
+    "stretch_p99": 1.0172675848007202,
+    "stretch_max": 1.3968486785888672
+   }
+  },
+  "NVIDIA": {
+   "seconds": 3.47,
+   "ms_per_frame": 57.8,
+   "vertices": 9409,
+   "worst": {
+    "inside_max_mm": 36.57090759277344,
+    "inside_verts": 11,
+    "crossings": 9,
+    "stretch_p99": 1.1857585906982422,
+    "stretch_max": 1.9296672344207764
+   },
+   "last": {
+    "inside_max_mm": 10.428010940551758,
+    "inside_verts": 8,
+    "crossings": 3,
+    "stretch_p99": 1.0606614351272583,
+    "stretch_max": 1.7094858884811401
+   }
+  },
+  "WEBGPU": {
+   "seconds": 10.09,
+   "ms_per_frame": 168.1,
+   "vertices": 9409,
+   "worst": {
+    "inside_max_mm": 33.167598724365234,
+    "inside_verts": 8,
+    "crossings": 8,
+    "stretch_p99": 1.1862983703613281,
+    "stretch_max": 1.931776762008667
+   },
+   "last": {
+    "inside_max_mm": 33.167598724365234,
+    "inside_verts": 8,
+    "crossings": 2,
+    "stretch_p99": 1.061341404914856,
+    "stretch_max": 1.5351899862289429
+   }
+  }
+ }
+}

@@ -259,6 +259,28 @@ python -m nedo_solver.infer --config tests/configs/sphere-300.yaml --output out/
 
 ## Speed
 
+### Against Blender's own cloth
+
+The same five scenes, 60 frames each, Blender 5.3 cloth on an 8-core laptop CPU and NeDO on its RTX 3080 Laptop
+GPU. Seconds for the whole bake ([full report, settings and quality numbers](docs/benchmark/README.md)):
+
+| Scene | Vertices | Blender cloth | Blender cloth, HQ | NeDO, NVIDIA CUDA | NeDO, WebGPU |
+|---|---|---|---|---|---|
+| Cloth on a sphere | 1.7k | 3.2 | 10.9 | **2.3** | 5.6 |
+| The same, 10x finer | 16.6k | 38.5 | 137.9 | **7.5** | 21.8 |
+| Over a round table | 4.2k | 5.2 | 17.7 | **2.6** | 6.2 |
+| Two cloths on a sphere | 8.5k | 10.0 | 34.8 | **4.3** | 11.3 |
+| Cloth on four objects | 9.4k | 11.9 | 35.4 | **3.5** | 10.1 |
+
+![Last frame of each scene: Blender, Blender HQ, NeDO CUDA, NeDO WebGPU](docs/benchmark/all.png)
+
+- NeDO on CUDA is 1.4–5x faster than Blender's default cloth and 4–18x faster than its high-quality settings.
+- Two cloth layers: Blender's cloth lets them go through each other (12,000+ crossing triangle pairs, both
+  settings); NeDO keeps them apart. NeDO's surfaces are smooth; Blender's have a fine ripple.
+- Blender HQ stretches least because its springs were set stiffer; the two are not the same material.
+
+### Against the original NeDO
+
 Time for 300 steps (RTX 3080 Laptop GPU, CUDA graphs on in NeDO, the two runs one after the other).
 The trajectories agree with NeDO as closely as NeDO with and without CUDA graphs agree with each other
 (`tests/run_parity.sh`).
