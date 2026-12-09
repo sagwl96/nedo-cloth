@@ -4,6 +4,14 @@ Bake realistic cloth in Blender with **NeDO** (Neural Deformable Optimizer), on 
 
 ![A cloth falls on a sphere and drapes over it](docs/gifs/drape.gif)
 
+> **Based on NeDO** by Jingyu Zhou, Chenyang Zhou, Junjie Cao, Miles Macklin and Anka He Chen:
+> [Paper](https://zhoujingyu.com/nedo.pdf) · [Project page](https://zhoujingyu.com/nedo/) ·
+> [Video](https://www.youtube.com/watch?v=L8yE6wU7ZVw) · [Code (zhojyu/nedo)](https://github.com/zhojyu/nedo).
+> The learned optimizer and its weights are theirs. NeDO's collision handling (Divide and Truncate) is adapted
+> from NVIDIA's [Newton](https://github.com/newton-physics/newton), and the CUDA backend here runs on
+> [NVIDIA Warp](https://github.com/NVIDIA/warp). This is an unofficial port, not made or endorsed by the
+> NeDO authors. If you use it in research, please [cite NeDO](#credits-and-citation).
+
 This is a port of the NeDO cloth solver (checkpoint `2026-12-05`) that needs **no PyTorch and no Triton**.
 All of it is in one Blender add-on: you install a zip and bake.
 
@@ -15,7 +23,7 @@ All of it is in one Blender add-on: you install a zip and bake.
 
 **Contents:** [Install](#install) · [Your first bake](#your-first-bake) · [Features](#features) ·
 [All settings](#all-settings) · [Tips and problems](#tips-and-problems) · [Command line](#command-line) ·
-[Speed](#speed) · [For developers](#for-developers)
+[Speed](#speed) · [For developers](#for-developers) · [Credits](#credits-and-citation)
 
 ---
 
@@ -310,6 +318,26 @@ the bundled solver reads: `pin_mask`, `pin_positions` (pins per frame), `face_tr
 - `tests/cuda_net_check.py <plan> [calls]`: CUDA fp16 network against the NumPy network, and kernel times.
 - `tests/gemm_check.py`: WebGPU GEMM against NumPy.
 - `tests/run_parity.sh <example> <steps>`: NeDO against this port (needs the NeDO repo), then `tests/trajectory_parity.py`.
+
+## Credits and citation
+
+NeDO (Neural Deformable Optimizer) is the work of Jingyu Zhou, Chenyang Zhou, Junjie Cao, Miles Macklin and
+Anka He Chen: [paper](https://zhoujingyu.com/nedo.pdf), [project page](https://zhoujingyu.com/nedo/),
+[code](https://github.com/zhojyu/nedo). This repository only ports their solver and checkpoint so that it runs
+without PyTorch, and wraps it in a Blender add-on. If you use it in research, cite their paper:
+
+```bibtex
+@misc{zhou2026nedo,
+  author = {Zhou, Jingyu and Zhou, Chenyang and Cao, Junjie and Macklin, Miles and Chen, Anka He},
+  title = {{Neural Deformable Optimizer}},
+  year = {2026},
+  url = {https://zhoujingyu.com/nedo.pdf},
+}
+```
+
+NeDO's Divide and Truncate collision code is adapted from NVIDIA's
+[Newton](https://github.com/newton-physics/newton); the CUDA backend here runs on
+[NVIDIA Warp](https://github.com/NVIDIA/warp); the WebGPU backend runs on [wgpu-py](https://github.com/pygfx/wgpu-py).
 
 ## Licence
 
