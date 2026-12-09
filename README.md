@@ -29,7 +29,8 @@ All of it is in one Blender add-on: you install a zip and bake.
 
 ## Install
 
-1. Get the zip for your computer: `nedo_cloth-0.3.0-<platform>.zip`
+1. Download the zip for your computer from the [latest release](https://github.com/sagwl96/nedo-cloth/releases/latest):
+   `nedo_cloth-0.3.0-<platform>.zip`
    (`linux_x64`, `windows_x64`, `macos_arm64` or `macos_x64`). To make the zips yourself, see
    [Build the add-on](#build-the-add-on).
 2. In Blender 4.2 or newer: **Edit → Preferences → Get Extensions → ⌄ (top right) → Install from Disk…**,
