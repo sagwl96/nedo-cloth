@@ -28,7 +28,8 @@ All the parts the solver needs are in the zip. You do not install Python package
 
 ### Bake cloth
 
-1. Select the cloth mesh (for example a subdivided plane).
+1. Select the cloth meshes (for example a subdivided plane). All selected meshes that are not colliders are
+   cloth; they are simulated together and hit each other. The panel shows the list.
 2. Open **Properties → Physics → NeDO Cloth**.
 3. Set the panel:
 
@@ -36,14 +37,24 @@ All the parts the solver needs are in the zip. You do not install Python package
    |---|---|
    | **Device** | **Auto** (recommended) uses the fastest device that works. Click 🔍 to see which devices work on this computer. |
    | **Colliders** | A collection with the meshes that the cloth hits. They can move, but their vertex count must stay the same. |
-   | **Pin group** | Optional vertex group. Vertices with weight > 0.5 do not move. |
+   | **Pin group** | Optional vertex group (same name on each cloth object). Vertices with weight > 0.5 do not move. |
    | **Ground at Z=0** | Adds a floor. |
    | **Substeps** | Solver steps per frame. The model was trained at 300 steps per second (10 substeps at 30 fps). |
    | **Iterations**, **Density**, **Stretch/Area/Bend stiffness**, **Friction** | Solver and material settings. Start with the defaults. |
+   | **Stitch stiffness** | How hard the stitches pull (see below). |
    | **Cache folder** | Where the bake is written (next to the `.blend` file by default). |
 
 4. Click **Simulate with NeDO**. The status bar shows the progress. Push **Esc** to stop.
-5. When the bake is done, a **Mesh Cache** modifier plays the result. Bake again to replace it.
+5. When the bake is done, a **Mesh Cache** modifier on each cloth object plays the result. Bake again to replace it.
+
+### Stitches (sewing)
+
+Loose edges in a cloth mesh (edges that are in no face) are stitches, as with "Sewing Springs" in Blender's own
+cloth. During the bake each stitch pulls its two vertices together. To sew a garment:
+
+1. Model the panels in **one** object. To sew panels from two objects, join them first (**Ctrl+J**).
+2. In Edit Mode, select one vertex on each side of the seam and push **F** to make an edge. Do this along the seam.
+3. Bake. The seams close in the first frames.
 
 > **First bake on NVIDIA CUDA:** the CUDA kernels are compiled once (1–3 minutes). Later bakes start at once.
 

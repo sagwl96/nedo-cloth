@@ -69,7 +69,7 @@ class NEDO_Settings(bpy.types.PropertyGroup):
         name="Colliders", type=bpy.types.Collection,
         description="Meshes the cloth hits (may be animated; topology must not change)")
     pin_group: bpy.props.StringProperty(
-        name="Pin group", description="Vertex group: vertices with weight > 0.5 stay fixed")
+        name="Pin group", description="Vertex group (same name on each cloth object): vertices with weight > 0.5 stay fixed")
     ground: bpy.props.BoolProperty(name="Ground at Z=0", default=True)
     substeps: bpy.props.IntProperty(
         name="Substeps", default=10, min=1, max=100,
@@ -80,6 +80,9 @@ class NEDO_Settings(bpy.types.PropertyGroup):
     shear: bpy.props.FloatProperty(name="Area stiffness", default=20.0, min=0.0)
     bend: bpy.props.FloatProperty(name="Bend stiffness", default=0.001, min=0.0, precision=4)
     friction: bpy.props.FloatProperty(name="Friction", default=0.6, min=0.0, max=2.0)
+    stitch: bpy.props.FloatProperty(
+        name="Stitch stiffness", default=1000.0, min=0.0,
+        description="Loose edges of the cloth mesh are stitches: this pulls their two ends together")
     cache_dir: bpy.props.StringProperty(name="Cache folder", default="//nedo_cache", subtype="DIR_PATH")
 
 
@@ -110,6 +113,14 @@ def ground_mesh(side=10.0, n=16):
     return verts, tris
 
 
+def loose_edges(edges, tris):
+    """Edges that are in no face: the stitches (like Blender cloth's sewing springs)."""
+    n = int(max(edges.max(initial=0), tris.max(initial=0))) + 1
+    key = lambda a, b: np.minimum(a, b) * n + np.maximum(a, b)  # noqa: E731
+    face_keys = np.concatenate([key(tris[:, i], tris[:, (i + 1) % 3]) for i in range(3)])
+    return edges[~np.isin(key(edges[:, 0], edges[:, 1]), face_keys)]
+
+
 def cloth_data(obj, settings):
     """Base mesh (no modifiers) so vertex order matches the Mesh Cache modifier."""
     mesh = obj.data
@@ -118,7 +129,13 @@ def cloth_data(obj, settings):
     mesh.vertices.foreach_get("co", co)
     tris = np.empty(len(mesh.loop_triangles) * 3, np.int64)
     mesh.loop_triangles.foreach_get("vertices", tris)
-    co = co.reshape(-1, 3)
+    edges = np.empty(len(mesh.edges) * 2, np.int64)
+    mesh.edges.foreach_get("vertices", edges)
+    co, tris = co.reshape(-1, 3), tris.reshape(-1, 3)
+    if not len(tris):
+        raise ValueError(f"Cloth mesh {obj.name!r} has no faces")
+    if len(np.unique(tris)) != len(co):
+        raise ValueError(f"Cloth mesh {obj.name!r} has vertices that are in no face: delete them (Select Loose)")
     m = np.array(obj.matrix_world, np.float32)
     world = co @ m[:3, :3].T + m[:3, 3]
 
@@ -129,21 +146,44 @@ def cloth_data(obj, settings):
             for g in v.groups:
                 if g.group == group.index and g.weight > 0.5:
                     pin[v.index] = True
-    return world, tris.reshape(-1, 3), pin
+    return world, tris, pin, loose_edges(edges.reshape(-1, 2), tris)
 
 
-def write_job(context, obj, job: Path):
+def collider_objects(s):
+    return [o for o in (s.colliders.all_objects if s.colliders else []) if o.type == "MESH"]
+
+
+def cloth_objects(context):
+    """Selected meshes (and the active one), minus the colliders."""
+    colliders = set(collider_objects(context.scene.nedo))
+    objs = [o for o in context.selected_objects if o.type == "MESH"]
+    if context.active_object and context.active_object.type == "MESH" and context.active_object not in objs:
+        objs.insert(0, context.active_object)
+    return [o for o in objs if o not in colliders]
+
+
+def write_job(context, objs, job: Path):
     scene = context.scene
     s = scene.nedo
     start, end = scene.frame_start, scene.frame_end
     fps = scene.render.fps / scene.render.fps_base
 
-    world, tris, pin = cloth_data(obj, s)
-    if not len(tris):
-        raise ValueError("Cloth mesh has no faces")
-    cloth = to_nedo(world)
+    # All cloth objects are one nedo garment: one component per object, so they hit each other.
+    worlds, tris, pins, stitches, comps, offset = [], [], [], [], [], 0
+    for i, obj in enumerate(objs):
+        world, t, pin, loose = cloth_data(obj, s)
+        worlds.append(world)
+        tris.append(t + offset)
+        pins.append(pin)
+        stitches.append(loose + offset)
+        comps.append(np.full(len(world), i, np.int64))
+        offset += len(world)
+    cloth = to_nedo(np.concatenate(worlds))
+    tris, pin, stitches = np.concatenate(tris), np.concatenate(pins), np.concatenate(stitches)
+    # nedo stitch row (i, j, k), ratio r: x_i is pulled to (1 - r) x_j + r x_k; r = 0 welds i to j.
+    stitch_rows = np.stack((stitches[:, 0], stitches[:, 1], stitches[:, 1]), 1)
 
-    colliders = [o for o in (s.colliders.all_objects if s.colliders else []) if o.type == "MESH" and o != obj]
+    colliders = collider_objects(s)
     if not colliders and not s.ground:
         raise ValueError("Add a collider collection or enable the ground")
 
@@ -176,7 +216,9 @@ def write_job(context, obj, job: Path):
     np.savez(
         job / "garment.npz",
         rest=cloth, cloth_positions=cloth, cloth_velocities=np.zeros_like(cloth),
-        triangles=tris, component_id=np.zeros(len(cloth), np.int64), pin_mask=pin,
+        triangles=tris, component_id=np.concatenate(comps), pin_mask=pin,
+        **({"stitch_indices": stitch_rows, "stitch_ratio": np.zeros(len(stitch_rows), np.float32)}
+           if len(stitch_rows) else {}),
     )
     np.savez(
         job / "body.npz",
@@ -195,6 +237,7 @@ def write_job(context, obj, job: Path):
         "steps": (end - start) * k,
         "save_stride": k,
         "check_stride": k * 10,
+        "stitch_stiffness": s.stitch,
     }
     (job / "plan.yaml").write_text(json.dumps(plan, indent=2))
     return start
@@ -206,21 +249,25 @@ def write_pc2(path: Path, frames: np.ndarray, start: float, rate=1.0):
         fh.write(np.ascontiguousarray(frames, "<f4").tobytes())
 
 
-def apply_result(obj, job: Path, start: int):
+def apply_result(objs, job: Path, start: int):
     with np.load(job / "out" / "rollout.npz") as r:
         positions = r["positions"]
     world = from_nedo(positions).astype(np.float32)
-    inv = np.array(obj.matrix_world.inverted(), np.float32)
-    local = world @ inv[:3, :3].T + inv[:3, 3]
-    pc2 = job / "cloth.pc2"
-    write_pc2(pc2, local, float(start))
+    offset = 0
+    for obj in objs:
+        n = len(obj.data.vertices)
+        inv = np.array(obj.matrix_world.inverted(), np.float32)
+        local = world[:, offset:offset + n] @ inv[:3, :3].T + inv[:3, 3]
+        offset += n
+        pc2 = job / f"{bpy.path.clean_name(obj.name)}.pc2"
+        write_pc2(pc2, local, float(start))
 
-    mod = obj.modifiers.get(CACHE_MOD) or obj.modifiers.new(CACHE_MOD, "MESH_CACHE")
-    mod.cache_format = "PC2"
-    mod.filepath = str(pc2)
-    mod.frame_start = start
-    obj.modifiers.move(list(obj.modifiers).index(mod), 0)
-    return len(local)
+        mod = obj.modifiers.get(CACHE_MOD) or obj.modifiers.new(CACHE_MOD, "MESH_CACHE")
+        mod.cache_format = "PC2"
+        mod.filepath = str(pc2)
+        mod.frame_start = start
+        obj.modifiers.move(list(obj.modifiers).index(mod), 0)
+    return len(world)
 
 
 def port_env():
@@ -264,7 +311,8 @@ def _cuda_command(prefs, job: Path) -> list[str]:
 class NEDO_OT_simulate(bpy.types.Operator):
     bl_idname = "nedo.simulate"
     bl_label = "Simulate with NeDO"
-    bl_description = "Bake the active mesh as cloth with nedo over the scene frame range"
+    bl_description = ("Bake the selected meshes as cloth with nedo over the scene frame range. "
+                      "Loose edges are stitches")
 
     _proc = None
     _timer = None
@@ -274,15 +322,19 @@ class NEDO_OT_simulate(bpy.types.Operator):
         return context.active_object is not None and context.active_object.type == "MESH"
 
     def execute(self, context):
-        obj = context.active_object
+        objs = cloth_objects(context)
         s = context.scene.nedo
+        if not objs:
+            self.report({"ERROR"}, "Select the cloth meshes (not the colliders)")
+            return {"CANCELLED"}
+        obj = objs[0]
         prefs = context.preferences.addons[__package__].preferences
         base = Path(bpy.path.abspath(s.cache_dir) if bpy.data.filepath or not s.cache_dir.startswith("//")
                     else bpy.app.tempdir + "nedo_cache")
         self.job = (base / bpy.path.clean_name(obj.name)).resolve()
-        self.obj_name = obj.name
+        self.obj_names = [o.name for o in objs]
         try:
-            self.start = write_job(context, obj, self.job)
+            self.start = write_job(context, objs, self.job)
             cmd, env = build_command(prefs, self.job, s.device)
         except (ValueError, OSError) as err:
             self.report({"ERROR"}, str(err))
@@ -309,8 +361,8 @@ class NEDO_OT_simulate(bpy.types.Operator):
         if self._proc.returncode != 0:
             self.report({"ERROR"}, f"NeDO failed: {self._last_line()} (see {self.job / 'nedo.log'})")
             return {"CANCELLED"}
-        count = apply_result(bpy.data.objects[self.obj_name], self.job, self.start)
-        self.report({"INFO"}, f"NeDO done: {count} frames cached")
+        count = apply_result([bpy.data.objects[n] for n in self.obj_names], self.job, self.start)
+        self.report({"INFO"}, f"NeDO done: {count} frames cached on {len(self.obj_names)} object(s)")
         return {"FINISHED"}
 
     def _last_line(self):
@@ -357,11 +409,13 @@ class NEDO_PT_panel(bpy.types.Panel):
             if key in DEVICE_STATUS:
                 ok, detail = DEVICE_STATUS[key]
                 col.label(text=f"{label}: {detail}", icon="CHECKMARK" if ok else "X")
+        cloths = cloth_objects(context)
+        col.label(text="Cloth: " + (", ".join(o.name for o in cloths) or "select the cloth meshes"), icon="MOD_CLOTH")
         col.prop(s, "colliders")
         col.prop_search(s, "pin_group", context.active_object, "vertex_groups")
         col.prop(s, "ground")
         col.separator()
-        for name in ("substeps", "iterations", "density", "stretch", "shear", "bend", "friction"):
+        for name in ("substeps", "iterations", "density", "stretch", "shear", "bend", "friction", "stitch"):
             col.prop(s, name)
         col.prop(s, "cache_dir")
         col.operator(NEDO_OT_simulate.bl_idname, icon="MOD_CLOTH")
