@@ -84,6 +84,7 @@ class Solver:
     def prepare(self, state, body_cur, body_next, pins, attach):
         if attach is not None:
             self.energy.targets = attach
+        self.energy.lengths = cpu.stitch_lengths(self.energy.stitch, state.frame + 1)
         if self.prescribe_pins and self.has_pins:
             state.positions = self.constrain(state.positions, pins)
         state.body = (self.body_query.query(state.positions, body_next, body_cur)

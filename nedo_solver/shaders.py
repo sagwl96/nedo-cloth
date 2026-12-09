@@ -396,12 +396,13 @@ kernel("ee_grad", [("x", "f"), ("current", "f"), ("edges", "u"), ("pairs", "u"),
     var w = array<f32, 4>(1.0 - st.x, st.x, st.y - 1.0, -st.y);
 """ + _CLOTH_FORCE, vec3=("x", "current", "grad"))
 
-kernel("stitch_grad", [("x", "f"), ("sidx", "u"), ("ratio", "f"), ("aid", "u"), ("atarget", "f"), ("grad", "fa")],
+kernel("stitch_grad", [("x", "f"), ("sidx", "u"), ("ratio", "f"), ("slen", "f"), ("aid", "u"), ("atarget", "f"), ("grad", "fa")],
        [("ns", "u32"), ("na", "u32"), ("k", "f32"), ("ak", "f32")], """
     if (i < P.ns) {
         let a = sidx[3u * i]; let b = sidx[3u * i + 1u]; let c = sidx[3u * i + 2u];
         let r = ratio[i];
-        let gap = (ld_x(a) - ld_x(b)) - r * (ld_x(c) - ld_x(b));
+        let g0 = (ld_x(a) - ld_x(b)) - r * (ld_x(c) - ld_x(b));
+        let gap = g0 - slen[i] * g0 / max(length(g0), 1e-12);  // rest length slen while a seam closes
         let f = P.k * gap;
         add_grad(a, f); add_grad(b, -(1.0 - r) * f); add_grad(c, -r * f);
     }

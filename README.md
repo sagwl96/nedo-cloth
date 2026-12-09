@@ -65,7 +65,9 @@ along both sides into a sleeve (the dark lines are the stitches).
 
 1. Put all the panels of a garment in **one** object (join objects with **Ctrl+J**).
 2. In Edit Mode, select one vertex on each side of the seam and push **F**. Do this along the seam.
-3. Bake. The seams close in the first frames. **Stitch stiffness** sets how hard they pull.
+3. Bake. The seams close in the first frames. **Stitch stiffness** sets how hard they pull. For a slow
+   close, set **Seam closing time** to a number of frames: each gap then gets smaller at the same rate and
+   is closed at the end of that time.
 
 > **Keep seams short, or keep Stitch stiffness at 100.** NeDO's learned optimizer uses one step size for
 > all the vertices of the scene. A strong pull over a long seam makes the steps large everywhere, and other
@@ -189,6 +191,7 @@ Values outside the model range work, but the result can be less natural.
 | **Self distance** | Gap between cloth layers (2 mm). |
 | **Cloth friction** | Grip of cloth on cloth. (The grip on colliders is set per object.) |
 | **Stitch stiffness** | How hard stitches pull (default 100). Higher: seams close faster, but long seams can then make other cloth go through colliders. |
+| **Seam closing time** | Frames for the stitches to pull the seams shut (default 0). Each gap gets smaller at the same rate and is closed at the end of this time. 0: the seams close as fast as they can, in the first frames. More frames: a smooth close with no snap, and safer for long seams. |
 | **Attach stiffness** | How hard attached vertices are held on the surface. |
 
 ### Advanced

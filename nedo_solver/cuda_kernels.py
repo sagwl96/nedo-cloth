@@ -610,7 +610,7 @@ def ee_grad(ga: IA, gs: int, x: FA, current: FA, edges: IA, pairs: IA, grad: FA,
 
 
 @kernel
-def stitch_grad(ga: IA, gs: int, x: FA, sidx: IA, ratio: FA, aid: IA, atarget: FA, grad: FA,
+def stitch_grad(ga: IA, gs: int, x: FA, sidx: IA, ratio: FA, slen: FA, aid: IA, atarget: FA, grad: FA,
                 ns: int, na: int, k: float, ak: float):
     i = wp.tid()
     if ga[gs] == 0:
@@ -620,7 +620,8 @@ def stitch_grad(ga: IA, gs: int, x: FA, sidx: IA, ratio: FA, aid: IA, atarget: F
         b = sidx[3 * i + 1]
         c = sidx[3 * i + 2]
         r = ratio[i]
-        gap = (ld(x, a) - ld(x, b)) - r * (ld(x, c) - ld(x, b))
+        g0 = (ld(x, a) - ld(x, b)) - r * (ld(x, c) - ld(x, b))
+        gap = g0 - slen[i] * g0 / wp.max(wp.length(g0), 1.0e-12)  # rest length slen while a seam closes
         f = k * gap
         add(grad, a, f)
         add(grad, b, -(1.0 - r) * f)

@@ -68,13 +68,26 @@ def _cloth_contact(x, current, model, pairs, radius, k, mu, eps, edge_eps):
 
 
 # ---------------------------------------------------------------- energy
+def stitch_gap(x, idx, ratios):
+    i, j, k = idx.T
+    return (x[i] - x[j]) - ratios[:, None] * (x[k] - x[j])
+
+
+def stitch_lengths(stitch, frame):
+    """Stitch rest lengths at the end of step `frame`: start length -> 0 over `close` steps (None: closed)."""
+    if stitch is None or len(stitch) < 7 or not stitch[6] or frame > stitch[6]:
+        return None
+    return (stitch[5] * F32(1 - frame / stitch[6])).astype(F32)
+
+
 class Energy:
     """Incremental potential and analytic gradient (nedo energy/physical.py + stitch.py)."""
 
     def __init__(self, model, solver_config, stitch=None):
         self.model, self.solver = model, solver_config
-        self.stitch = stitch  # (indices, ratios, stiffness, attachment_ids, attachment_stiffness)
+        self.stitch = stitch  # (indices, ratios, stiffness, attachment_ids, attachment_stiffness, start, close)
         self.targets = None
+        self.lengths = None  # stitch rest lengths of this step while a seam closes (None: 0, nedo's stitch)
 
     def _params(self, body_k, cloth_k):
         c, m = self.model.config, self.model.material
@@ -133,11 +146,13 @@ class Energy:
         grad = np.zeros_like(x)
         if self.stitch is None:
             return values, grad
-        idx, ratios, k, att_ids, att_k = self.stitch
+        idx, ratios, k, att_ids, att_k = self.stitch[:5]
         if len(idx):
             i, j, kk = idx.T
             r = ratios[:, None]
-            gap = (x[i] - x[j]) - r * (x[kk] - x[j])
+            gap = stitch_gap(x, idx, ratios)
+            if self.lengths is not None:  # spring of rest length L: energy k/2 (|gap| - L)^2
+                gap = gap - self.lengths[:, None] * gap / np.maximum(length(gap), F32(1e-12))[:, None]
             values[0] = 0.5 * k * dot(gap, gap).sum()
             force = F32(k) * gap
             grad += scatter(len(x), np.stack((i, j, kk), 1), np.stack((force, -(1 - r) * force, -r * force), 1))

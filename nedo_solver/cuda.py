@@ -188,7 +188,7 @@ class CudaSolver(GpuSolver):
             body = tuple(self.g.read(b, count=3 * n * self.nc).reshape(n, self.nc, 3)
                          for b in (self.bpts, self.bdisp, self.bnrm))
         snap = (r(self.cand), r(self.inertial), r(pos), body, cpu.Pairs.empty())
-        targets = None
+        targets, lengths = None, self.lengths
         if self.stitch is not None and len(self.stitch[3]):
             targets = self.g.read(self.atarget, count=3 * len(self.stitch[3])).reshape(-1, 3)
         cloth = sums.numpy()
@@ -198,6 +198,7 @@ class CudaSolver(GpuSolver):
         def work():
             if targets is not None:
                 self.energy.targets = targets
+            self.energy.lengths = lengths
             terms = self.energy.evaluate(*snap)[1]
             terms["cloth_contact"], terms["cloth_friction"] = float(cloth[0]), float(cloth[1])
             return terms

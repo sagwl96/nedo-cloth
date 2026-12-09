@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import cpu
 from .config import load_config, read_plan
 from .model import build_model
 from .scene import Scene, generated_scene
@@ -69,7 +70,9 @@ def run_rollout(config_path, output_dir, weights_path=DEFAULT_WEIGHTS, device="a
     stitch = None
     if len(scene.stitch_indices) or len(att_ids):
         k = plan["stitch_stiffness"] if len(scene.stitch_indices) else 0.0
-        stitch = (scene.stitch_indices, scene.stitch_ratios, k, att_ids, att_k)
+        start = cpu.length(cpu.stitch_gap(scene.positions, scene.stitch_indices, scene.stitch_ratios))
+        stitch = (scene.stitch_indices, scene.stitch_ratios, k, att_ids, att_k, start,
+                  int(plan.get("stitch_close_steps", 0)))
     has_att = stitch is not None and len(att_ids) > 0
 
     previous_body = scene.body_at(0)

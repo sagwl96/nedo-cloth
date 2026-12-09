@@ -129,6 +129,36 @@ def drape_and_sew():
     check(gap < 0.01, f"seam closed: gap {gap * 1000:.1f} mm (start 200 mm)")
 
 
+def seam_closing_time():
+    """Seam closing time 20 frames: a 10 cm seam closes at an almost constant rate, not in one frame."""
+    sc = new_scene(31)
+    sc.nedo.ground, sc.nedo.gravity, sc.nedo.stitch_close_frames = False, 0.0, 20
+    n = 6
+    u = np.linspace(0, 0.2, n)
+    g = np.array([(x, y, 0.0) for x in u for y in u])
+    quads = [(i * n + j, (i + 1) * n + j, (i + 1) * n + j + 1, i * n + j + 1) for i in range(n - 1) for j in range(n - 1)]
+    seam = [((n - 1) * n + j, n * n + j) for j in range(n)]
+    me = bpy.data.meshes.new("Seam")
+    me.from_pydata(np.concatenate((g - [0.3, 0.1, 0], g + [0.0, -0.1, 0])).tolist(), seam,  # 0.1 m gap in x
+                   quads + [tuple(v + n * n for v in q) for q in quads])
+    obj = bpy.data.objects.new("Seam", me)
+    obj.location = (0, 0, 1.0)
+    sc.collection.objects.link(obj)
+    select(obj)
+    bake("seam_close")
+    gaps = []
+    for f in range(1, 32):
+        co = world_at(obj, f)
+        gaps.append(np.mean([np.linalg.norm(co[a] - co[b]) for a, b in seam]))
+    gaps = np.array(gaps)
+    print("  gap mm per frame:", np.round(gaps * 1000, 1).tolist())
+    linear = 0.1 * np.clip(1 - np.arange(31) / 20, 0, None)  # frame 1 + t: 0.1 m -> 0 at frame 21
+    err = np.abs(gaps - linear)[:21].max()
+    check(gaps[1] > 0.08, f"no snap: gap {gaps[1] * 1000:.1f} mm after 1 frame (start 100 mm)")
+    check(err < 0.015, f"gap follows the linear close within {err * 1000:.1f} mm")
+    check(gaps[-1] < 0.005, f"seam closed at the end: gap {gaps[-1] * 1000:.1f} mm")
+
+
 def attach_to_moving_body():
     """Attach group: one edge glued to a box that slides 0.4 m in +X."""
     sc = new_scene(31)
@@ -276,7 +306,7 @@ def errors_are_clear():
         cl.nedo_cloth.pin_group = ""
 
 
-SCENARIOS = [drape_and_sew, attach_to_moving_body, pins_follow_animation, start_motion, rest_shape_shrink,
+SCENARIOS = [drape_and_sew, seam_closing_time, attach_to_moving_body, pins_follow_animation, start_motion, rest_shape_shrink,
              per_object_material, zero_gravity_no_self, errors_are_clear]
 failed = []
 for fn in SCENARIOS:

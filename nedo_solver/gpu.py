@@ -318,8 +318,8 @@ class GpuSolver:
             self.bnext, self.bcur = b(nbytes=12 * len(body_first)), b(nbytes=12 * len(body_first))
             self.bpts, self.bdisp, self.bnrm = (b(nbytes=12 * n * self.nc) for _ in range(3))
         if stitch is not None:
-            idx, ratios, _k, att, _ak = stitch
-            self.sidx, self.sratio = b(idx, dtype=np.uint32), b(ratios)
+            idx, ratios, _k, att, _ak = stitch[:5]
+            self.sidx, self.sratio, self.slen = b(idx, dtype=np.uint32), b(ratios), b(nbytes=4 * max(len(idx), 1))
             self.aid, self.atarget = b(att, dtype=np.uint32), b(nbytes=12 * max(len(att), 1))
         self.dat = config.dat
         self.radius = F32(config.dat_gamma * config.query_radius * 0.5)
@@ -462,8 +462,9 @@ class GpuSolver:
             self.grun("ee_grad", 2, 0, False, edges=self.edges, pairs=self.pairs["ee"], dstate=self.dstate,
                       n=self.cap["ee"], slot=3, edge_eps=self.config.edge_eps, **common)
         if self.stitch is not None:
-            idx, _r, k, att, ak = self.stitch
-            g.run("stitch_grad", max(len(idx), len(att)), x=x, sidx=self.sidx, ratio=self.sratio, aid=self.aid,
+            idx, _r, k, att, ak = self.stitch[:5]
+            g.run("stitch_grad", max(len(idx), len(att)), x=x, sidx=self.sidx, ratio=self.sratio, slen=self.slen,
+                  aid=self.aid,
                   atarget=self.atarget, grad=self.grad, ns=len(idx), na=len(att), k=k, ak=ak)
 
     def network(self, cand):
@@ -596,6 +597,9 @@ class GpuSolver:
         the prepare rounds ran out, the step is restored from its snapshot and run again (bigger buffer / 8 rounds)."""
         g = self.g
         has_snapshot, rounds = self.has_snapshot, None
+        self.lengths = cpu.stitch_lengths(self.stitch, state.frame + 1)
+        if self.lengths is not None:  # the last write (step `close`) is all zeros: nedo's stitch from then on
+            g.write(self.slen, self.lengths)
         while True:
             # Steady-state steps issue identical commands: replay the recorded step (like a CUDA graph).
             replay = self.program is not None and rounds is None and has_snapshot == self.program_snapshot
@@ -661,7 +665,7 @@ class GpuSolver:
     def evaluate_async(self, pos=None):
         """Read back now, run the CPU energy on a worker thread (one worker: results stay in order). -> Future."""
         snap = self.readback(pos)
-        targets = None
+        targets, lengths = None, self.lengths
         if self.stitch is not None and len(self.stitch[3]):
             targets = self.g.read(self.atarget, count=3 * len(self.stitch[3])).reshape(-1, 3)
         if not hasattr(self, "_pool"):
@@ -670,5 +674,6 @@ class GpuSolver:
         def work():
             if targets is not None:
                 self.energy.targets = targets
+            self.energy.lengths = lengths
             return self.energy.evaluate(*snap)[1]
         return self._pool.submit(work)

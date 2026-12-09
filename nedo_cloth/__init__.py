@@ -173,6 +173,11 @@ class NEDO_Settings(bpy.types.PropertyGroup):
         description="How hard stitches (loose edges in a cloth mesh) pull their two vertices together. 100 closes "
         "a 20 cm seam in a few frames. Higher pulls harder, but with long seams it can make other cloth go "
         "through colliders")
+    stitch_close_frames: bpy.props.IntProperty(
+        name="Seam closing time", default=0, min=0, max=10000,
+        description="Frames for the stitches to pull a seam shut. The gap of each stitch gets smaller at the "
+        "same rate in each frame and is closed at the end of this time. 0: the seams close as fast as they "
+        "can, in the first frames. Use more frames for a slow, smooth close and for long seams")
     attach_stiffness: bpy.props.FloatProperty(
         name="Attach stiffness", default=1000.0, min=0.0, max=100000.0,
         description="How hard attached vertices are held on the collider surface")
@@ -459,6 +464,7 @@ def write_job(context, objs, job: Path):
         "save_stride": k,
         "check_stride": k * 10,
         "stitch_stiffness": s.stitch,
+        "stitch_close_steps": s.stitch_close_frames * k,
         "attachment_stiffness": s.attach_stiffness if attach.any() else 0.0,
     }
     (job / "plan.yaml").write_text(json.dumps(plan, indent=2))
@@ -777,6 +783,7 @@ class NEDO_PT_contacts(_Sub, bpy.types.Panel):
         sub.prop(s, "cloth_friction")
         col.separator()
         col.prop(s, "stitch")
+        col.prop(s, "stitch_close_frames")
         col.prop(s, "attach_stiffness")
 
 
