@@ -1,9 +1,8 @@
 """Headless bakes through the installed NeDO Cloth extension: one scenario per add-on feature.
 
-blender -b --factory-startup -P tests/blender_features.py -- <work_dir> <device> [--gif] [scenario ...]
+blender -b --factory-startup -P tests/blender_features.py -- <work_dir> <device> [scenario ...]
 Each scenario builds a small scene, runs the add-on's own job writer + solver command + cache import
 (the modal operator needs a window, so its steps are called directly) and checks the result.
---gif also renders each passing scenario to <work_dir>/<scenario>.gif (Workbench + ffmpeg): the README GIFs.
 """
 import subprocess
 import sys
@@ -17,8 +16,7 @@ import numpy as np
 
 args = sys.argv[sys.argv.index("--") + 1:]
 work, device = Path(args[0]), args[1]
-gif = "--gif" in args
-only = set(args[2:]) - {"--gif"}
+only = set(args[2:])
 mod = next(m for m in addon_utils.modules() if m.__name__.endswith("nedo_cloth"))
 addon_utils.enable(mod.__name__, default_set=True)
 nc = sys.modules[mod.__name__]
@@ -278,58 +276,6 @@ def errors_are_clear():
         cl.nedo_cloth.pin_group = ""
 
 
-def render_gif(name, seconds_per_frame=1 / 30):
-    """Workbench render of the scene range from a camera that frames every mesh, then a looping GIF."""
-    import shutil
-    sc = bpy.context.scene
-    meshes = [o for o in sc.objects if o.type == "MESH"]
-    sc.frame_set(sc.frame_start)
-    pts = np.concatenate([np.array([o.matrix_world @ v.co for v in o.data.vertices]) for o in meshes])
-    sc.frame_set(sc.frame_end)
-    pts = np.concatenate([pts] + [world_at(o, sc.frame_end) for o in meshes if nc.CACHE_MOD in o.modifiers])
-    if sc.nedo.ground:
-        bpy.ops.mesh.primitive_plane_add(size=3, location=(pts[:, 0].mean(), pts[:, 1].mean(), 0))
-        floor = bpy.context.active_object
-        floor.color = (0.55, 0.55, 0.58, 1)
-    cloth = {o.name for o in meshes if nc.CACHE_MOD in o.modifiers}
-    for o in meshes:
-        o.data.shade_smooth()
-        o.color = (0.93, 0.45, 0.2, 1) if o.name in cloth else (0.35, 0.55, 0.85, 1)
-    lo, hi = pts.min(0), pts.max(0)
-    centre, size = (lo + hi) / 2, float(np.linalg.norm(hi - lo))
-    cam_data = bpy.data.cameras.new("Cam")
-    cam_data.type, cam_data.ortho_scale = "ORTHO", size * 1.05
-    cam = bpy.data.objects.new("Cam", cam_data)
-    sc.collection.objects.link(cam)
-    direction = np.array([1.0, -1.6, 0.9]) / np.linalg.norm([1.0, -1.6, 0.9])
-    cam.location = centre + direction * size * 3
-    track = cam.constraints.new("TRACK_TO")
-    target = bpy.data.objects.new("Target", None)
-    sc.collection.objects.link(target)
-    target.location = centre
-    track.target, track.track_axis, track.up_axis = target, "TRACK_NEGATIVE_Z", "UP_Y"
-    sc.camera = cam
-    sc.render.engine = "BLENDER_WORKBENCH"
-    sh = sc.display.shading
-    sh.light, sh.color_type, sh.show_cavity, sh.show_shadows = "STUDIO", "OBJECT", True, True
-    sh.cavity_type = "WORLD"
-    sc.display.shading.show_object_outline = True
-    sc.render.resolution_x, sc.render.resolution_y, sc.render.resolution_percentage = 560, 400, 100
-    sc.render.film_transparent = False
-    frames = work / f"{name}_frames"
-    shutil.rmtree(frames, ignore_errors=True)
-    sc.render.filepath = str(frames / "f_")
-    sc.render.image_settings.file_format = "PNG"
-    bpy.ops.render.render(animation=True)
-    fps = round(1 / seconds_per_frame)
-    out = work / f"{name}.gif"
-    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-framerate", str(fps), "-i", str(frames / "f_%04d.png"),
-                    "-vf", "split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=bayer",
-                    "-loop", "0", str(out)], check=True)
-    shutil.rmtree(frames, ignore_errors=True)
-    print(f"  gif {out} ({out.stat().st_size // 1024} KB)")
-
-
 SCENARIOS = [drape_and_sew, attach_to_moving_body, pins_follow_animation, start_motion, rest_shape_shrink,
              per_object_material, zero_gravity_no_self, errors_are_clear]
 failed = []
@@ -339,8 +285,6 @@ for fn in SCENARIOS:
     print(f"== {fn.__name__} [{device}]: {fn.__doc__.splitlines()[0]}")
     try:
         fn()
-        if gif and fn is not errors_are_clear:
-            render_gif(fn.__name__)
     except Exception:  # noqa: BLE001 -- report every scenario, then fail at the end
         traceback.print_exc()
         failed.append(fn.__name__)

@@ -2,7 +2,7 @@
 
 Bake realistic cloth in Blender with **NeDO** (Neural Deformable Optimizer), on any computer.
 
-![A plane drapes over a sphere; beside it, two panels are sewn together](docs/gifs/drape_and_sew.gif)
+![A cloth falls on a sphere and drapes over it](docs/gifs/drape.gif)
 
 This is a port of the NeDO cloth solver (checkpoint `2026-12-05`) that needs **no PyTorch and no Triton**.
 All of it is in one Blender add-on: you install a zip and bake.
@@ -58,8 +58,10 @@ together, so they hit each other. Each object gets its own cache. The panel show
 ### Sewing (stitches)
 
 A **loose edge** (an edge that is in no face) is a stitch, the same as "Sewing Springs" in Blender's cloth.
-The bake pulls the two vertices of each stitch together. In the GIF at the top, two panels 20 cm apart
-are sewn along one edge while they fall.
+The bake pulls the two vertices of each stitch together. In the GIF, two panels around an arm are sewn
+along both sides into a sleeve (the dark lines are the stitches).
+
+![Two panels around a post; the stitches pull the open side seams shut and make a sleeve](docs/gifs/sewing.gif)
 
 1. Put all the panels of a garment in **one** object (join objects with **Ctrl+J**).
 2. In Edit Mode, select one vertex on each side of the seam and push **F**. Do this along the seam.
@@ -73,7 +75,7 @@ are sewn along one edge while they fall.
 
 ### Attach cloth to a moving body
 
-![One edge of a cloth glued to a box that slides](docs/gifs/attach_to_moving_body.gif)
+![A skirt whose waistband is attached to swaying hips](docs/gifs/attach.gif)
 
 Make a vertex group (for example a waistband) and set it as **Attach group**. On the first frame, each of
 these vertices is glued to the nearest collider surface. Then it moves with that surface: an animated
@@ -81,7 +83,7 @@ character, a moving box, an armature-deformed body.
 
 ### Pins that follow animation
 
-![The pinned edge follows the object's animation](docs/gifs/pins_follow_animation.gif)
+![A flag whose pinned edge is carried around a circle by its animated parent](docs/gifs/pins.gif)
 
 **Pin group** holds vertices fixed. With **Pins follow animation** on, the pinned vertices follow the
 object's own animation: keyframed move, rotate and scale, armatures, hooks, shape keys and other deform
@@ -92,7 +94,7 @@ their motion. **Remove bake** turns them on again.
 
 ### Start with the object's motion
 
-![A towel thrown sideways](docs/gifs/start_motion.gif)
+![A towel thrown onto a table](docs/gifs/motion.gif)
 
 With **Start with object motion** on, the cloth starts with the speed that the object has on the first
 frame (animate the object over the first two frames). Use it to throw a towel, or to drop a cloth from a
@@ -100,18 +102,20 @@ moving car.
 
 ### Rest shape (shrink, sewing patterns)
 
-![A cloth shrinks to a smaller rest shape](docs/gifs/rest_shape_shrink.gif)
+![Two flat squares are sewn on all sides and puff up into a pillow](docs/gifs/pillow.gif)
 
 The **rest shape** is the shape in which the cloth has no stress. By default it is the shape on the first
 frame. Select a shape key as **Rest shape** to use a different shape: a smaller key makes the cloth shrink,
-and a flat sewing pattern makes a garment keep the size of its pattern.
+and a flat sewing pattern makes a garment keep the size of its pattern. In the GIF, two flat squares
+are sewn on all four sides (no gravity). Their rest shape is a shape key in which each square is domed,
+so the sewn squares puff up into a pillow.
 
 > In Blender 5, a new shape key starts with value 1. Set its value to 0 if the rest shape must not also
 > be the start shape.
 
 ### A material for each object
 
-![A soft cloth and a stiff cloth hang side by side](docs/gifs/per_object_material.gif)
+![The same square with three presets on three posts: light and soft, heavy, stiff](docs/gifs/materials.gif)
 
 Each cloth object has its own **Material**. Start from a preset, then change the values:
 
@@ -213,6 +217,7 @@ different materials per object. The add-on tells you if you use them.
 | "Collider vertex count changes" | Apply the modifiers that add or remove vertices (for example Remesh) on the colliders. |
 | "a deform modifier changes the vertex count" | Remove that modifier (for example a Mesh Sequence Cache) from the cloth object. |
 | The cloth goes through a collider | Increase **Substeps** or **Collider distance**. Make the collider a closed mesh. |
+| A sharp collider edge or corner pokes through the cloth | Contact is checked only between cloth **vertices** and collider faces. A sharp edge can go between two cloth vertices. Use a finer cloth mesh near the edge, round (bevel) the collider edges, or increase **Collider distance**. |
 | The cloth jitters or stretches too much | Increase **Iterations**. |
 | A bake fails | Read `<cache folder>/<object>/nedo.log`. |
 
@@ -284,7 +289,8 @@ they are not in git). The other wheels are in `addon_wheels/`.
 | `nedo_cloth/` | The Blender add-on |
 | `build_addon.sh`, `addon_wheels/` | Add-on build and its bundled wheels |
 | `tests/` | Checks (below) |
-| `docs/gifs/` | The GIFs of this README (made by `tests/blender_features.py --gif`) |
+| `docs/gifs/` | The GIFs of this README (made by `tools/make_gifs.py`) |
+| `tools/make_gifs.py` | Builds, bakes and renders each README scene: `blender -b --factory-startup -P tools/make_gifs.py -- <out dir> <NVIDIA\|WEBGPU\|CPU> [scene ...]` |
 
 `CudaSolver` uses the same step logic as the WebGPU solver: every WGSL kernel has a Warp kernel with the same
 name and parameters.
@@ -296,7 +302,7 @@ the bundled solver reads: `pin_mask`, `pin_positions` (pins per frame), `face_tr
 ### Checks
 
 - `tests/blender_features.py`: a headless bake of every add-on feature through the installed add-on, with
-  checks: `blender -b --factory-startup -P tests/blender_features.py -- <work dir> <NVIDIA|WEBGPU|CPU|CUDA> [--gif]`.
+  checks: `blender -b --factory-startup -P tests/blender_features.py -- <work dir> <NVIDIA|WEBGPU|CPU|CUDA>`.
 - `tests/gpu_vs_cpu_ops.py <plan> <warm>`: GPU kernels against the NumPy backend (`NEDO_DEVICE=cuda` for CUDA,
   `NEDO_MIXED_MATERIAL=1` for a different material on each face).
 - `tests/gpu_retry_check.py <plan> <steps>`: the step-retry paths (buffer growth, more prepare rounds) give the normal result.
