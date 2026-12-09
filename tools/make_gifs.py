@@ -197,7 +197,8 @@ def camera(centre, direction, width, caption, labels=()):
         text(body, local.x, local.y, width * 0.032, "CENTER")
 
 
-def render(name):
+def render(name, last=True):
+    """Render the scene range and append it to the GIF's frames; `last` encodes the GIF."""
     sc = bpy.context.scene
     sc.render.engine = "BLENDER_WORKBENCH"
     sh = sc.display.shading
@@ -208,14 +209,19 @@ def render(name):
     sc.display.render_aa = "16"
     sc.view_settings.view_transform = "Standard"  # true colours: AgX/Filmic turn the white floor grey
     sc.render.resolution_x, sc.render.resolution_y, sc.render.resolution_percentage = *RES, 100
-    frames = OUT / f"{name}_frames"
-    shutil.rmtree(frames, ignore_errors=True)
-    sc.render.filepath = str(frames / "f_")
+    frames, tmp = OUT / f"{name}_frames", OUT / f"{name}_frames" / "tmp"
+    sc.render.filepath = str(tmp / "f_")
     sc.render.image_settings.file_format = "PNG"
     bpy.ops.render.render(animation=True)
+    done = len(list(frames.glob("*.png")))  # an earlier part of the same GIF (see pillow)
+    for k, png in enumerate(sorted(tmp.glob("*.png")), done):
+        png.rename(frames / f"{k:05d}.png")
+    tmp.rmdir()
+    if not last:
+        return
     gif = OUT / f"{name}.gif"
     hold = "tpad=start_mode=clone:start_duration=1:stop_mode=clone:stop_duration=0.8,"  # still first and last frames
-    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-framerate", "30", "-i", str(frames / "f_%04d.png"),
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-framerate", "30", "-i", str(frames / "%05d.png"),
                     "-vf", hold + "split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];"
                     "[b][p]paletteuse=dither=sierra2_4a:diff_mode=rectangle", "-loop", "0", str(gif)], check=True)
     shutil.rmtree(frames)
@@ -329,36 +335,64 @@ def motion():
 
 
 def pillow():
-    """Two squares sewn on all sides; a domed rest shape key puffs them up into a pillow (in the air)."""
-    sc = new_scene(120, ground=False)
-    sc.render.fps, sc.nedo.substeps = 120, 3  # 4x slow motion (GIF at 30 fps); ~300 solver steps per second
-    sc.nedo.gravity, sc.nedo.damping, sc.nedo.iterations = 0.0, 3.0, 40
-    n, size, h = 30, 0.5, 0.12
+    """Two squares are sewn together all round, then a domed rest shape key puffs them up into a pillow.
+
+    Two bakes, as a user would do it: the rest shape acts from the first frame, so with one bake the squares
+    would start to puff up while the seam is still open."""
+    n, size, h, gap = 30, 0.5, 0.12, 0.1
     v, f = grid_mesh(n, n, size, size)
     nv = len(v)
     bump = np.c_[0 * v[:, :2], np.cos(np.pi * v[:, 0] / size) * np.cos(np.pi * v[:, 1] / size)]
-    # 1 cm apart (stitches close at once: a wide gap would snap), with 30 % of the dome to set the bulge direction
-    flat_bottom, flat_top = v + [0, 0, 0.495], v + [0, 0, 0.505]
-    bottom, top = flat_bottom - 0.3 * h * bump, flat_top + 0.3 * h * bump
     faces = [tuple(reversed(q)) for q in f] + [tuple(i + nv for i in q) for q in f]
     ij = np.array([(i, j) for i in range(n + 1) for j in range(n + 1)])
     border = np.flatnonzero((ij == 0).any(1) | (ij == n).any(1))
     seam = [(b + nv, b) for b in border]  # each top border vertex sewn to the one below it
+    seam_ids = list(border) + [b + nv for b in border]
     colors = ["pink"] * len(f) + ["cream"] * len(f)
-    pil = mesh("Pillow", np.concatenate((bottom, top)), faces, seam, face_colors=colors)
+    caption = "Sewing, then rest shape: two squares become a pillow"
+
+    def cloth(co, pinned):
+        sc = bpy.context.scene
+        sc.nedo.gravity, sc.nedo.damping, sc.nedo.iterations = 0.0, 3.0, 40
+        o = mesh("Pillow", co, faces, seam, face_colors=colors)
+        st = o.nedo_cloth  # a tight weave: keeps its (domed) size; some bending smooths the wrinkles
+        st.stretch, st.shear, st.bend = 50.0, 50.0, 0.002
+        if pinned:
+            st.pin_group = group(o, "Seam", seam_ids)
+        return o
+
+    # 1. Sew with the stitches (loose edges), as in the sleeve GIF: soft stitches, 2x slow motion.
+    #    Rest shape: the start shape.
+    sc = new_scene(50, ground=False)
+    sc.render.fps, sc.nedo.substeps = 60, 5  # 2x slow motion (the GIF plays at 30 fps); 300 solver steps a second
+    # 20 % of the dome at the start sets the bulge direction (the border has none: cos = 0 there)
+    start = np.concatenate((v + [0, 0, 0.5 - gap / 2] - 0.2 * h * bump, v + [0, 0, 0.5 + gap / 2] + 0.2 * h * bump))
+    pil = cloth(start, pinned=False)
+    sc.nedo.stitch = 15.0
+    bake("pillow_sew", [pil])
+    threads(pil)
+    camera((0, 0, 0.5), (1.0, -1.3, 0.55), 1.0, caption)
+    render("pillow", last=False)
+    sc = bpy.context.scene
+    sc.frame_set(sc.frame_end)
+    for m in pil.modifiers:  # the baked cloth itself, not its display modifiers
+        m.show_viewport = m.name not in ("Smooth", "Thickness", "Threads")
+    me = pil.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh()
+    sewn = np.array([pil.matrix_world @ p.co for p in me.vertices])
+    pil.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh_clear()
+
+    # 2. Puff up. Start from the sewn cloth; the rest shape is a dome on each square. The seam stays pinned
+    #    (else the rim twists to a saddle).
+    new_scene(60, ground=False)
+    pil = cloth(sewn, pinned=True)
     pil.shape_key_add(name="Basis")
     key = pil.shape_key_add(name="Pillow", from_mix=False)
-    domed = np.concatenate((flat_bottom - h * bump, flat_top + h * bump))
-    key.data.foreach_set("co", domed.ravel())
-    key.value = 0.0  # start nearly flat; the rest shape is the dome
+    key.data.foreach_set("co", np.concatenate((v + [0, 0, 0.5] - h * bump, v + [0, 0, 0.5] + h * bump)).ravel())
+    key.value = 0.0  # the rest shape is the dome; the start is the sewn cloth
     pil.nedo_cloth.rest_shape = "Pillow"
-    corners = [i * (n + 1) + j for i in (0, n) for j in (0, n)]  # held at mid height: else the rim twists to a saddle
-    pil.nedo_cloth.pin_group = group(pil, "Corners", corners + [c + nv for c in corners])
-    st = pil.nedo_cloth  # a tight weave: keeps its (domed) size; some bending smooths the wrinkles
-    st.stretch, st.shear, st.bend = 50.0, 50.0, 0.002
-    bake("pillow", [pil])
+    bake("pillow_puff", [pil])
     threads(pil)
-    camera((0, 0, 0.5), (1.0, -1.3, 0.55), 1.0, "Sewing + rest shape: two squares become a pillow")
+    camera((0, 0, 0.5), (1.0, -1.3, 0.55), 1.0, caption)
 
 
 def materials():
@@ -384,6 +418,7 @@ for fn in SCENES:
         continue
     print(f"== {fn.__name__}: {fn.__doc__}")
     try:
+        shutil.rmtree(OUT / f"{fn.__name__}_frames", ignore_errors=True)
         fn()
         render(fn.__name__)
     except Exception as err:  # noqa: BLE001 -- make the other GIFs, then fail
