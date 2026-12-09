@@ -214,7 +214,7 @@ def render(name):
     sc.render.image_settings.file_format = "PNG"
     bpy.ops.render.render(animation=True)
     gif = OUT / f"{name}.gif"
-    hold = "tpad=stop_mode=clone:stop_duration=0.8,"  # rest on the last frame before the loop restarts
+    hold = "tpad=start_mode=clone:start_duration=1:stop_mode=clone:stop_duration=0.8,"  # still first and last frames
     subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-framerate", "30", "-i", str(frames / "f_%04d.png"),
                     "-vf", hold + "split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];"
                     "[b][p]paletteuse=dither=sierra2_4a:diff_mode=rectangle", "-loop", "0", str(gif)], check=True)
@@ -330,12 +330,16 @@ def motion():
 
 def pillow():
     """Two squares sewn on all sides; a domed rest shape key puffs them up into a pillow (in the air)."""
-    sc = new_scene(75, ground=False)
+    sc = new_scene(120, ground=False)
+    sc.render.fps, sc.nedo.substeps = 120, 3  # 4x slow motion (GIF at 30 fps); ~300 solver steps per second
     sc.nedo.gravity, sc.nedo.damping, sc.nedo.iterations = 0.0, 3.0, 40
     n, size, h = 30, 0.5, 0.12
     v, f = grid_mesh(n, n, size, size)
     nv = len(v)
-    bottom, top = v + [0, 0, 0.46], v + [0, 0, 0.54]  # 8 cm apart: the threads show the seam first
+    bump = np.c_[0 * v[:, :2], np.cos(np.pi * v[:, 0] / size) * np.cos(np.pi * v[:, 1] / size)]
+    # 1 cm apart (stitches close at once: a wide gap would snap), with 30 % of the dome to set the bulge direction
+    flat_bottom, flat_top = v + [0, 0, 0.495], v + [0, 0, 0.505]
+    bottom, top = flat_bottom - 0.3 * h * bump, flat_top + 0.3 * h * bump
     faces = [tuple(reversed(q)) for q in f] + [tuple(i + nv for i in q) for q in f]
     ij = np.array([(i, j) for i in range(n + 1) for j in range(n + 1)])
     border = np.flatnonzero((ij == 0).any(1) | (ij == n).any(1))
@@ -344,11 +348,12 @@ def pillow():
     pil = mesh("Pillow", np.concatenate((bottom, top)), faces, seam, face_colors=colors)
     pil.shape_key_add(name="Basis")
     key = pil.shape_key_add(name="Pillow", from_mix=False)
-    bump = np.cos(np.pi * v[:, 0] / size) * np.cos(np.pi * v[:, 1] / size)
-    domed = np.concatenate((bottom - np.c_[0 * bump, 0 * bump, h * bump], top + np.c_[0 * bump, 0 * bump, h * bump]))
+    domed = np.concatenate((flat_bottom - h * bump, flat_top + h * bump))
     key.data.foreach_set("co", domed.ravel())
-    key.value = 0.0  # start flat; the rest shape is the dome
+    key.value = 0.0  # start nearly flat; the rest shape is the dome
     pil.nedo_cloth.rest_shape = "Pillow"
+    corners = [i * (n + 1) + j for i in (0, n) for j in (0, n)]  # held at mid height: else the rim twists to a saddle
+    pil.nedo_cloth.pin_group = group(pil, "Corners", corners + [c + nv for c in corners])
     st = pil.nedo_cloth  # a tight weave: keeps its (domed) size; some bending smooths the wrinkles
     st.stretch, st.shear, st.bend = 50.0, 50.0, 0.002
     bake("pillow", [pil])

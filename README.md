@@ -107,8 +107,8 @@ moving car.
 The **rest shape** is the shape in which the cloth has no stress. By default it is the shape on the first
 frame. Select a shape key as **Rest shape** to use a different shape: a smaller key makes the cloth shrink,
 and a flat sewing pattern makes a garment keep the size of its pattern. In the GIF, two flat squares
-are sewn on all four sides (no gravity). Their rest shape is a shape key in which each square is domed,
-so the sewn squares puff up into a pillow.
+are sewn on all four sides (no gravity, the four corners pinned). Their rest shape is a shape key in which
+each square is domed, so the sewn squares puff up into a pillow.
 
 > In Blender 5, a new shape key starts with value 1. Set its value to 0 if the rest shape must not also
 > be the start shape.
