@@ -233,10 +233,10 @@ Good to know:
 ## Command line
 
 ```bash
-git clone https://github.com/sagwl96/nedo_portable && cd nedo_portable
+git clone https://github.com/sagwl96/nedo-cloth && cd nedo-cloth
 python -m pip install numpy wgpu warp-lang        # warp-lang only for NVIDIA CUDA
-python -m nedo_wgpu.devices                       # shows which devices work here
-python -m nedo_wgpu.infer --config tests/configs/sphere-300.yaml --output out/sphere --device auto
+python -m nedo_solver.devices                       # shows which devices work here
+python -m nedo_solver.infer --config tests/configs/sphere-300.yaml --output out/sphere --device auto
 ```
 
 - `--device`: `auto` (CUDA → WebGPU → CPU), `cuda`, `webgpu` or `cpu`.
@@ -284,8 +284,8 @@ they are not in git). The other wheels are in `addon_wheels/`.
 
 | Path | What |
 |---|---|
-| `nedo_wgpu/` | The solver. `cpu.py` = NumPy reference, `gpu.py` + `shaders.py` = WebGPU (WGSL), `cuda.py` + `cuda_kernels.py` + `cuda_net.py` = CUDA (Warp + inline CUDA), `devices.py` = device check, `infer.py` = CLI |
-| `nedo_wgpu/weights/2026-12-05.npz` | Checkpoint converted from `.pt` (`tools/convert_checkpoint.py`, needs torch once) |
+| `nedo_solver/` | The solver. `cpu.py` = NumPy reference, `gpu.py` + `shaders.py` = WebGPU (WGSL), `cuda.py` + `cuda_kernels.py` + `cuda_net.py` = CUDA (Warp + inline CUDA), `devices.py` = device check, `infer.py` = CLI |
+| `nedo_solver/weights/2026-12-05.npz` | Checkpoint converted from `.pt` (`tools/convert_checkpoint.py`, needs torch once) |
 | `nedo_cloth/` | The Blender add-on |
 | `build_addon.sh`, `addon_wheels/` | Add-on build and its bundled wheels |
 | `tests/` | Checks (below) |

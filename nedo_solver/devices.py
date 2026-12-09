@@ -1,4 +1,4 @@
-"""Which solver devices work on this machine: python -m nedo_wgpu.devices -> one JSON line {device: [ok, detail]}."""
+"""Which solver devices work on this machine: python -m nedo_solver.devices -> one JSON line {device: [ok, detail]}."""
 import json
 
 

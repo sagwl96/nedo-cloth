@@ -3,7 +3,7 @@
 # usage: tests/run_parity.sh <example> <steps> [cpu_steps]   -> ~/parity/<example>/<timestamp>/
 set -e
 ex=$1; steps=$2; cpu_steps=${3:-0}
-NEDO=~/nedo; PORT=~/nedo_portable; OUT=~/parity/$ex/$(date +%Y%m%d-%H%M%S); mkdir -p $OUT
+NEDO=~/nedo; PORT=$(cd "$(dirname "$0")/.." && pwd); OUT=~/parity/$ex/$(date +%Y%m%d-%H%M%S); mkdir -p $OUT
 cfg=$NEDO/examples/configs/$ex.yaml
 for g in true false; do
   $NEDO/.venv/bin/python - "$cfg" "$NEDO/examples/configs/_parity-$ex-graph-$g.yaml" "$steps" "$g" <<'PY'
@@ -20,11 +20,11 @@ for g in true false; do
   echo "nedo graph=$g $(grep '"seconds"' $OUT/nedo-graph-$g/result.json)"
 done
 for d in webgpu cuda; do
-  (cd $PORT && .venv/bin/python -m nedo_wgpu.infer --config $P --output $OUT/port-$d --device $d > $OUT/port-$d.log 2>&1) || true
+  (cd $PORT && .venv/bin/python -m nedo_solver.infer --config $P --output $OUT/port-$d --device $d > $OUT/port-$d.log 2>&1) || true
   echo "port $d $(grep '"seconds"' $OUT/port-$d/result.json)"
 done
 if [ "$cpu_steps" != 0 ]; then
-  (cd $PORT && .venv/bin/python -m nedo_wgpu.infer --config $P --output $OUT/port-cpu --device cpu --steps $cpu_steps > $OUT/port-cpu.log 2>&1)
+  (cd $PORT && .venv/bin/python -m nedo_solver.infer --config $P --output $OUT/port-cpu --device cpu --steps $cpu_steps > $OUT/port-cpu.log 2>&1)
   echo "port cpu $(grep '"seconds"' $OUT/port-cpu/result.json)"
 fi
 for r in nedo-graph-false port-webgpu port-cuda port-cpu; do

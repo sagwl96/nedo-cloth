@@ -3,7 +3,7 @@ import math
 
 import numpy as np
 
-from nedo_wgpu.gpu import Gpu
+from nedo_solver.gpu import Gpu
 
 g = Gpu()
 rng = np.random.default_rng(0)

@@ -1,6 +1,6 @@
 """Run a nedo rollout without torch/CUDA (port of nedo's infer.py).
 
-python -m nedo_wgpu.infer --config plan.yaml --output out/ [--weights w.npz] [--device auto|cuda|webgpu|cpu]
+python -m nedo_solver.infer --config plan.yaml --output out/ [--weights w.npz] [--device auto|cuda|webgpu|cpu]
 Writes the same rollout.npz / metrics.jsonl / result.json as nedo.
 """
 import argparse

@@ -8,10 +8,10 @@ from pathlib import Path
 
 import numpy as np
 
-from nedo_wgpu import cpu
-from nedo_wgpu.geometry import cross, dot
-from nedo_wgpu.infer import load_plan_and_scene
-from nedo_wgpu.model import build_model
+from nedo_solver import cpu
+from nedo_solver.geometry import cross, dot
+from nedo_solver.infer import load_plan_and_scene
+from nedo_solver.model import build_model
 
 
 def edge_triangle_intersections(x, model):

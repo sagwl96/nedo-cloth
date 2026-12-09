@@ -3,17 +3,17 @@ import sys
 from pathlib import Path
 import numpy as np
 import os
-from nedo_wgpu.gpu import F32, GpuSolver
-from nedo_wgpu.infer import load_plan_and_scene, load_weights, DEFAULT_WEIGHTS
-from nedo_wgpu.model import build_model
+from nedo_solver.gpu import F32, GpuSolver
+from nedo_solver.infer import load_plan_and_scene, load_weights, DEFAULT_WEIGHTS
+from nedo_solver.model import build_model
 if os.environ.get("NEDO_DEVICE") == "cuda":  # same checks on the Warp backend
-    from nedo_wgpu.cuda import CudaSolver as GpuSolver  # noqa: F811
-from nedo_wgpu.solver import Solver, State
+    from nedo_solver.cuda import CudaSolver as GpuSolver  # noqa: F811
+from nedo_solver.solver import Solver, State
 
 
 def selftest_ops(model, weights, cand, inert, x, body, pairs, grad_ref, net_ref, ref_pos, proposal, dat_ref):
     """Compare GPU ops with the CPU port on identical inputs."""
-    from nedo_wgpu.config import SolverConfig
+    from nedo_solver.config import SolverConfig
     s = GpuSolver(model, weights, np.zeros((0, 3), np.int64), np.zeros((0, 3), F32), SolverConfig())
     g = s.g
     print("GPU:", g.describe())

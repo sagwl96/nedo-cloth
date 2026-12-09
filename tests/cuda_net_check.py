@@ -6,9 +6,9 @@ from pathlib import Path
 import numpy as np
 import warp as wp
 
-from nedo_wgpu import cpu, cuda_net
-from nedo_wgpu.infer import DEFAULT_WEIGHTS, load_plan_and_scene, load_weights
-from nedo_wgpu.model import build_model
+from nedo_solver import cpu, cuda_net
+from nedo_solver.infer import DEFAULT_WEIGHTS, load_plan_and_scene, load_weights
+from nedo_solver.model import build_model
 
 plan, config, scene = load_plan_and_scene(Path(sys.argv[1]))
 calls = int(sys.argv[2]) if len(sys.argv) > 2 else 20

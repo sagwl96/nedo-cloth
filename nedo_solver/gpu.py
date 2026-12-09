@@ -599,7 +599,7 @@ class GpuSolver:
         while True:
             # Steady-state steps issue identical commands: replay the recorded step (like a CUDA graph).
             replay = self.program is not None and rounds is None and has_snapshot == self.program_snapshot
-            record = not replay and rounds is None and self.started and os.environ.get("NEDO_WGPU_REPLAY") != "0"
+            record = not replay and rounds is None and self.started and os.environ.get("NEDO_SOLVER_REPLAY") != "0"
             self._step_writes(body_cur, body_next, pins, attach)  # uploads stay outside the recording
             if replay:
                 g.replay(self.program)

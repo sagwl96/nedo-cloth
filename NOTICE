@@ -1,8 +1,8 @@
-nedo_portable: a torch-free NumPy / WebGPU / CUDA port of the NeDO cloth solver, and the NeDO Cloth Blender add-on.
+nedo-cloth: a torch-free NumPy / WebGPU / CUDA port of the NeDO cloth solver, and the NeDO Cloth Blender add-on.
 
 This work is derived from NeDO (Neural Deformable Optimizer), Apache License 2.0.
 NeDO contains code derived from NVIDIA Newton / Warp, Apache License 2.0.
-The bundled weights (nedo_wgpu/weights/2026-12-05.npz) are a format conversion of the NeDO
+The bundled weights (nedo_solver/weights/2026-12-05.npz) are a format conversion of the NeDO
 checkpoint 2026-12-05.pt, under the same licence as the NeDO release.
 
 Changes: the solver, energies, collision detection, DAT projection and learned optimizer were

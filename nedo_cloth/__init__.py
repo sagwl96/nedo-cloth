@@ -21,7 +21,7 @@ import numpy as np
 RUNNER = Path(__file__).with_name("nedo_run.py")
 ADDON_DIR = Path(__file__).parent
 CACHE_MOD = "NeDO Cache"
-PORT_DEVICE = {"AUTO": "auto", "NVIDIA": "cuda", "WEBGPU": "webgpu", "CPU": "cpu"}  # add-on -> nedo_wgpu.infer
+PORT_DEVICE = {"AUTO": "auto", "NVIDIA": "cuda", "WEBGPU": "webgpu", "CPU": "cpu"}  # add-on -> nedo_solver.infer
 DEVICE_STATUS = {}  # last "Check devices" result: {"cuda" | "webgpu" | "cpu": [works, detail]}
 
 
@@ -525,7 +525,7 @@ def port_env():
 def build_command(prefs, job: Path, device: str) -> tuple[list[str], dict | None]:
     if device in PORT_DEVICE:
         shutil.rmtree(job / "out", ignore_errors=True)
-        return [sys.executable, "-m", "nedo_wgpu.infer", "--config", str(job / "plan.yaml"),
+        return [sys.executable, "-m", "nedo_solver.infer", "--config", str(job / "plan.yaml"),
                 "--output", str(job / "out"), "--device", PORT_DEVICE[device]], port_env()
     return _cuda_command(prefs, job), None
 
@@ -653,7 +653,7 @@ class NEDO_OT_check_devices(bpy.types.Operator):
 
     def execute(self, context):
         try:
-            out = subprocess.run([sys.executable, "-m", "nedo_wgpu.devices"], env=port_env(), capture_output=True,
+            out = subprocess.run([sys.executable, "-m", "nedo_solver.devices"], env=port_env(), capture_output=True,
                                  text=True, timeout=120)
             found = json.loads(out.stdout.strip().splitlines()[-1])
         except (subprocess.SubprocessError, OSError, ValueError, IndexError) as err:

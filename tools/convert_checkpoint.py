@@ -1,6 +1,6 @@
 """Convert a nedo torch checkpoint (.pt) to a portable .npz (run once, needs torch).
 
-Usage: python tools/convert_checkpoint.py checkpoints/2026-12-05.pt nedo_wgpu/weights/2026-12-05.npz
+Usage: python tools/convert_checkpoint.py checkpoints/2026-12-05.pt nedo_solver/weights/2026-12-05.npz
 """
 import json
 import sys
