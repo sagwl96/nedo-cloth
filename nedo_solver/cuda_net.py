@@ -323,7 +323,7 @@ class Network:
         self.s2 = a(_pack(W("scale_head.2"), cols=4, dtype=np.float32))
         self.bs2 = a(_bias(B("scale_head.2"), size=4))
         # neighbour table (slot, row) with -1 padding, and the largest degree of each warp's 16 rows
-        indptr, nbr = mesh_graph(model.edges, n)
+        indptr, nbr = mesh_graph(model.network_edges, n)
         deg = np.diff(indptr)
         table = np.full((max(int(deg.max()), 1), pad), -1, np.int32)
         rows = np.repeat(np.arange(n), deg)

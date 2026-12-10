@@ -15,6 +15,24 @@ class Material:
 
 
 @dataclass(frozen=True)
+class TetMaterial:
+    """Soft (volumetric) bodies: nedo's TetMaterial (Stable Neo-Hookean)."""
+    density: float = 1000.0
+    young_modulus: float = 100000.0
+    poisson_ratio: float = 0.4
+    friction: float = 0.6
+    cloth_friction: float | None = None
+    lame_shift: bool = True
+
+    @property
+    def lame(self) -> tuple[float, float]:
+        e, nu = self.young_modulus, self.poisson_ratio
+        mu = e / (2.0 * (1.0 + nu))
+        lam = e * nu / ((1.0 + nu) * (1.0 - 2.0 * nu))
+        return mu, (lam + mu if self.lame_shift else lam)
+
+
+@dataclass(frozen=True)
 class PhysicsConfig:
     dt: float = 1 / 300
     gravity: float = 9.81
@@ -36,6 +54,8 @@ class SolverConfig:
     initialization: str = "adaptive"
     filter_rings: int = 2
     edge_eps: float = 1e-5
+    rest_exclusion_radius: float = 0.0  # soft bodies: surface pairs this close at rest never collide
+    track_body: bool = False  # add-on extension (fast colliders): see cpu.BodyQuery
 
 
 @dataclass(frozen=True)

@@ -53,6 +53,14 @@ class Scene:
     pin_mask: np.ndarray | None = None
     face_material: dict | None = None        # add-on extension: per-face tri_ke / tri_ka / edge_ke / density
     vertex_friction: np.ndarray | None = None  # add-on extension: per-vertex cloth-body friction
+    wind_frames: np.ndarray | None = None  # add-on extension: wind velocity, one row per body timestamp
+    soft_pin_ids: np.ndarray = field(default_factory=lambda: np.empty(0, np.int64))  # add-on: spring pins
+    soft_pin_frames: np.ndarray | None = None  # their targets, one row per body timestamp
+    damage: dict | None = None  # add-on extension: per-face tear ratio, plastic yields and rate (damage.Damage)
+    tets: np.ndarray | None = None  # soft bodies: (T,4) vertex ids; their inside vertices last (model.surface_first)
+    tet_lame: np.ndarray | None = None  # (T,2) mu, lambda
+    tet_density: np.ndarray | None = None  # (T,)
+    vertex_order: np.ndarray | None = None  # solver vertex -> input vertex, when the scene reordered them
     prescribe_before_step: bool = False
     body_fn: Callable | None = None
     pins_fn: Callable | None = None
@@ -98,6 +106,19 @@ class Scene:
                 scene.face_material = {v: g[k].astype(np.float64) for k, v in names.items() if k in g}
             if "vertex_friction" in g:
                 scene.vertex_friction = f32(g["vertex_friction"])
+            if "soft_pin_ids" in g:
+                scene.soft_pin_ids = g["soft_pin_ids"].astype(np.int64)
+                scene.soft_pin_frames = f32(g["soft_pin_positions"])
+            keys = {"face_tear_ratio": "tear", "face_plastic_yield": "stretch_yield",
+                    "face_plastic_bend": "bend_yield", "face_plastic_rate": "rate"}
+            if all(k in g for k in keys) and any(g[k].any() for k in keys if k != "face_plastic_rate"):
+                scene.damage = {v: g[k].astype(np.float64) for k, v in keys.items()}
+            if "wind_velocity" in g and np.abs(g["wind_velocity"]).max() > 0:
+                scene.wind_frames = f32(g["wind_velocity"])
+            if "tets" in g and len(g["tets"]):  # add-on soft bodies (vertices already surface first)
+                scene.tets = g["tets"].astype(np.int64)
+                scene.tet_lame = g["tet_lame"].astype(np.float64)
+                scene.tet_density = g["tet_density"].astype(np.float64)
         return scene
 
     def interpolate(self, frames, time):
@@ -117,8 +138,21 @@ class Scene:
             return self.body_fn(time)
         return self.interpolate(self.bodies, time)
 
+    def wind_at(self, time):
+        return None if self.wind_frames is None else self.interpolate(self.wind_frames, time)
+
     def pins_at(self, time):
         return None if self.pins_fn is None else self.pins_fn(time)
+
+    def attach_ids(self):
+        """Vertices on attachment springs: the body attachments, then the soft pins."""
+        return np.concatenate((self.attachment_ids, self.soft_pin_ids))
+
+    def attach_targets(self, body, time):
+        parts = [self.targets(body)] if len(self.attachment_ids) else []
+        if len(self.soft_pin_ids):
+            parts.append(self.interpolate(self.soft_pin_frames, time))
+        return np.concatenate(parts).astype(np.float32)
 
     def targets(self, body):
         return attachment_targets(body, self.attachment_body_ids, self.attachment_barycentric,
@@ -185,10 +219,43 @@ def twist_scene(plan: dict, directory: Path, dt: float) -> Scene:
     return cloth
 
 
+def squishy_ball_scene(plan: dict, directory: Path) -> Scene:
+    """nedo examples/scenes.py _squishy_ball_scene: a soft tet ball dropped on a ground box."""
+    import trimesh  # test scene only: needs the exact box vertex order of nedo
+    from .config import TetMaterial, _known
+    from .model import surface_first
+
+    s = plan["scene"]
+    with np.load((directory / plan["sequence"]).resolve()) as mesh:
+        vertices = mesh["vertices"].astype(np.float64)
+        tets = mesh["tets"].astype(np.int64)
+    center = (vertices.min(0) + vertices.max(0)) / 2
+    vertices = (vertices - center) * (s["diameter"] / np.ptp(vertices, axis=0).max())
+    for axis, degrees in enumerate(s.get("tilt_degrees", [0.0, 0.0, 0.0])):
+        rot = trimesh.transformations.rotation_matrix(math.radians(degrees), np.eye(3)[axis])[:3, :3]
+        vertices = vertices @ rot.T
+    vertices[:, 1] += s["drop_height"] - vertices[:, 1].min()
+    order = surface_first(len(vertices), tets)  # new -> old
+    new = np.empty_like(order)
+    new[order] = np.arange(len(order))
+    rest = vertices[order].astype(np.float32)
+    ground = trimesh.creation.box(extents=[s["ground_side"], s["ground_thickness"], s["ground_side"]])
+    ground.apply_translation([0, -s["ground_thickness"] / 2, 0])
+    ground_vertices = ground.vertices.astype(np.float32)
+    material = TetMaterial(**_known(TetMaterial, plan.get("material")))
+    return Scene(rest=rest, faces=np.empty((0, 3), np.int64), positions=rest.copy(), velocity=np.zeros_like(rest),
+                 components=np.zeros(len(rest), np.int64), body_faces=ground.faces.astype(np.int64),
+                 times=np.array([0.0, s["duration"]]), body_fn=lambda _t: ground_vertices, tets=new[tets],
+                 tet_lame=np.broadcast_to(material.lame, (len(tets), 2)).copy(),
+                 tet_density=np.full(len(tets), material.density), vertex_order=order)
+
+
 def generated_scene(plan: dict, directory: Path, dt: float) -> Scene:
     kind = plan["scene"]["type"]
     if kind == "cloth_sphere":
         return cloth_sphere_scene(plan["scene"])
     if kind == "twist":
         return twist_scene(plan, directory, dt)
-    raise ValueError(f"scene type {kind!r} is not ported (cloth scenes only: cloth_sphere, twist)")
+    if kind == "squishy_ball":
+        return squishy_ball_scene(plan, directory)
+    raise ValueError(f"scene type {kind!r} is not ported (cloth_sphere, twist, squishy_ball)")

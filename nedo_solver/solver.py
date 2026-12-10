@@ -32,12 +32,16 @@ class Solver:
         self.has_pins = len(self.pin_ids) > 0
         self.prescribe_pins = prescribe_pins
         self.energy = cpu.Energy(model, config, stitch)
-        self.network = cpu.Network(weights, cpu.mesh_graph(model.edges, len(model.rest)))
+        self.network = cpu.Network(weights, cpu.mesh_graph(model.network_edges, len(model.rest)))
         self.initial_scale = 1e-4
-        self.body_query = (cpu.BodyQuery(body_faces, len(body_first), body_first)
+        self.body_query = (cpu.BodyQuery(body_faces, len(body_first), body_first, config.track_body)
                            if len(body_faces) else None)
         self.dat = cpu.DAT(model, config.query_radius, config.dat_gamma) if config.dat else None
         self.detections = 0
+
+    def update_model(self, state):
+        """The model changed in place (tearing, plasticity): detect contacts again at the next step."""
+        state.snapshot = None
 
     # ---------------------------------------------------------------- pieces
     def detect(self, x):
@@ -81,9 +85,10 @@ class Solver:
             target[self.pin_ids] = pins
         return inertial, target
 
-    def prepare(self, state, body_cur, body_next, pins, attach):
+    def prepare(self, state, body_cur, body_next, pins, attach, force=None):
         if attach is not None:
             self.energy.targets = attach
+        self.energy.force = force
         if self.prescribe_pins and self.has_pins:
             state.positions = self.constrain(state.positions, pins)
         state.body = (self.body_query.query(state.positions, body_next, body_cur)
@@ -92,6 +97,11 @@ class Solver:
             state.previous_velocity = state.velocity.copy()
         state.inertial, target = self.predict(state, pins)
         same = target is state.inertial
+        if self.config.track_body and state.body is not None:  # fast colliders: start outside them
+            target = cpu.push_out(target, state.body, self.model.config.body_contact_radius)
+            if self.has_pins:
+                target[self.pin_ids] = pins
+            same = False
         if self.dat is None:
             if self.model.config.cloth_contact_stiffness == 0.0:
                 state.snapshot = (target, cpu.Pairs.empty())
@@ -134,8 +144,8 @@ class Solver:
             state.snapshot = None
         state.frame += 1
 
-    def step(self, state, body_cur, body_next, pins=None, attach=None, compute_energy=False):
-        self.prepare(state, body_cur, body_next, pins, attach)
+    def step(self, state, body_cur, body_next, pins=None, attach=None, compute_energy=False, force=None):
+        self.prepare(state, body_cur, body_next, pins, attach, force)
         for _ in range(self.config.iterations):
             self.iterate(state, pins)
         terms = {}

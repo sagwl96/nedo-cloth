@@ -140,6 +140,71 @@ Each cloth object has its own **Material**. Start from a preset, then change the
 The presets use the values of NeDO's own examples: the range that the model was trained on.
 When you change a value, the preset shows **Custom**.
 
+### Material maps
+
+A vertex group can change the material in parts of one object: a stiff collar, a stiff hem, a heavy hem
+that hangs straight. Set **Stiffness map**, **Bend map** or **Density map** and its **Factor**. At weight 0
+the value of the material stays; at weight 1 it is multiplied by the factor. Each face uses the mean of its
+vertices.
+
+### Wind
+
+**Wind speed** and **Wind direction** (Forces and Contacts) push on the cloth faces that face the wind: a
+flag, a curtain, a cape. Both can be animated. **Turbulence** adds gusts that change in space and time
+(0: a steady wind).
+
+### Soft pins
+
+Turn on **Soft pins** (Pins, Attach and Shape) to hold the pinned vertices with springs (**Attach
+stiffness**) instead of exactly. The cloth can then pull them away a little, which looks softer where a
+curtain hangs from its rings. With **Pins follow animation** the springs follow the animation.
+
+### Live preview
+
+With **Live preview** on (Advanced), each frame shows as soon as it is solved and the timeline follows the
+newest frame. Press **Esc** to stop the bake: the frames solved so far stay.
+
+### Tearing and plasticity
+
+**Tearing** (this object): faces stretched past the **Tear ratio** break. A rip starts at the most stretched
+face and grows from its ends. A Geometry Nodes modifier (**NeDO Tear**, after the cache) hides the torn
+faces from their frame on.
+
+**Plasticity** (this object): stretch past the **Stretch yield** and bends sharper than the **Bend yield**
+stay: the cloth keeps dents, stretched areas and creases. **Rate** sets how fast (per second) the excess
+becomes permanent.
+
+### Bake to shape keys
+
+**Bake to shape keys** turns the cache of the selected objects into one shape key per frame, keyed so that
+each shows on its frame. The `.blend` file then plays the animation without the cache files (for example to
+send it to someone or to export it).
+
+### Fast colliders
+
+A thin collider that moves fast (a paddle, a blade, a quick hand) can pass through the cloth between two
+solver steps. Turn on **Fast colliders** (Forces and Contacts): the contact is then found where the collider
+was at the start of the step and moves with it, so the collider pushes the cloth along. In our test a 2 cm
+paddle carries a cloth at up to 24 m/s (8 cm per step); with the option off it goes through at 6 m/s.
+
+### Soft bodies
+
+Turn on **Soft body** (Material, this object) to simulate a closed mesh as a soft solid: a rubber ball, a
+jelly, a cushion. A cage of small tetrahedra fills the mesh and NeDO solves it with the same learned
+optimizer as the cloth (NeDO's Stable Neo-Hookean soft bodies); the mesh follows the cage. Soft bodies and
+cloth hit each other in the same bake.
+
+| Setting | What it does |
+|---|---|
+| **Stiffness (Pa)** | Young's modulus. 100 000: soft rubber (the NeDO paper's ball). 10 000: jelly. |
+| **Volume keeping** | Poisson ratio. 0.49: almost incompressible (rubber). 0: it can lose volume (foam). |
+| **Density** | kg/m³ (water: 1000). |
+| **Resolution** | Cage cells along the longest side of the mesh. Higher: the cage follows the shape more closely and bends more smoothly, but it is slower. |
+
+The cage collides, not the mesh itself. Its outer vertices are pulled onto the mesh surface, but a cage
+corner can stay up to about half a cell outside it. If a soft body floats a little above the ground, increase
+**Resolution**. A soft body has no pins, attach group, stitches, rest shape, tearing or plasticity.
+
 ---
 
 ## All settings
@@ -156,6 +221,7 @@ Every setting also has a tooltip in Blender: put the mouse pointer on it.
 | **Ground at Z=0** | Adds a floor at height 0. |
 | **Bake with NeDO** | Bakes the scene frame range. |
 | 🗑 **Remove bake** | Removes the cache and turns the deform modifiers on again. The files stay on disk. |
+| **Bake to shape keys** | Turns the cache into one shape key per frame (see [above](#bake-to-shape-keys)). |
 
 ### Material (this object)
 
@@ -167,8 +233,20 @@ Every setting also has a tooltip in Blender: put the mouse pointer on it.
 | **Area stiffness** | Keeps its surface area, sags less | Sags more under its weight | 20–50 |
 | **Bend stiffness** | Fewer, larger folds (leather) | Many small wrinkles (silk) | 0.0003–0.005 |
 | **Friction** | Grips colliders | Slides off | 0.2–0.8 |
+| **Stiffness / Bend / Density map** | Vertex group and factor: see [Material maps](#material-maps) | | |
+| **Soft body** | Simulate the object as a soft solid: see [Soft bodies](#soft-bodies) | | |
 
 Values outside the model range work, but the result can be less natural.
+
+### Tearing and Plasticity (this object)
+
+| Setting | What it does |
+|---|---|
+| **Tearing** / **Tear ratio** | Faces stretched past the ratio (1.8 = 80% longer than at rest) break. Normal draping stretches cloth up to about 1.2. |
+| **Plasticity** | Stretch and bends past the yields stay. |
+| **Stretch yield** | Stretch that stays elastic (0.1 = 10%). |
+| **Bend yield** | Bend angle that stays elastic. Sharper folds become creases. 0: no crease memory. |
+| **Rate** | How fast the excess becomes permanent, per second: 5 takes about 63% of it in 0.2 s. |
 
 ### Pins, Attach and Shape (this object)
 
@@ -176,6 +254,7 @@ Values outside the model range work, but the result can be less natural.
 |---|---|
 | **Pin group** | Vertex group. Vertices with weight above 0.5 do not move with the cloth. |
 | **Pins follow animation** | On: pinned vertices follow the object's animation. Off: they stay where they are on the first frame. |
+| **Soft pins** | On: springs (Attach stiffness) pull the pinned vertices to their place, so they can give a little. Off: held exactly. |
 | **Attach group** | Vertex group. Vertices with weight above 0.5 are glued to the nearest collider surface and move with it. A vertex cannot be in both groups. |
 | **Rest shape** | A shape key with the cloth's natural (no-stress) shape. Empty: the first-frame shape. |
 | **Start with object motion** | On: the cloth starts with the object's speed on the first frame. Off: at rest. |
@@ -193,8 +272,11 @@ Values outside the model range work, but the result can be less natural.
 |---|---|
 | **Gravity** | Pull down (−Z) in m/s². 9.81 is the Earth, 0 is no gravity. |
 | **Air damping** | Slows all motion a little each second. 0: none. 1: the speed falls by about 63% per second. |
+| **Wind speed** / **Wind direction** | Wind in m/s and the direction it blows to. Both can be animated. 0: no wind. |
+| **Turbulence** | Gusts, as a fraction of the wind speed. 0: a steady wind. |
 | **Collider distance** | Gap that the cloth keeps from colliders (2 mm). Increase it if the cloth goes through thin or fast colliders. |
 | **Contact stiffness** | How hard contacts push back. Keep 1000 unless the cloth sinks into colliders. |
+| **Fast colliders** | For thin colliders that move fast: see [Fast colliders](#fast-colliders). Off: NeDO's own contact. |
 | **Self collision** | Cloth hits itself and the other cloth objects. Off: faster, but layers can go through each other. |
 | **Self distance** | Gap between cloth layers (2 mm). |
 | **Cloth friction** | Grip of cloth on cloth. (The grip on colliders is set per object.) |
@@ -206,14 +288,16 @@ Values outside the model range work, but the result can be less natural.
 | Setting | What it does |
 |---|---|
 | **Contact search** | Distance in which possible contacts are found (2 cm). Must be at least 4× the collision distances. Increase it only for very fast cloth. |
+| **Live preview** | Show each frame as soon as it is solved. |
 | **Cache folder** | Where the bakes are written. `//` is the folder of the `.blend` file. |
 
 ### nedo repo device
 
 **Device = nedo repo (CUDA)** runs the original NeDO from its repository, on this computer or on an SSH host.
 Set it in **Edit → Preferences → Add-ons → NeDO Cloth**: SSH host (empty = this computer), repo path,
-Python of the NeDO environment and checkpoint. This device does not support **Pins follow animation** or
-different materials per object. The add-on tells you if you use them.
+Python of the NeDO environment and checkpoint. This device does not support **Pins follow animation**,
+different materials per object or the features that the add-on adds to NeDO (soft pins, wind, tearing,
+plasticity, fast colliders, soft bodies). The add-on tells you if you use them.
 
 ---
 
@@ -226,7 +310,7 @@ different materials per object. The add-on tells you if you use them.
 | "has vertices that are in no face" | Delete the loose vertices: Edit Mode → **Select → Select All by Trait → Loose Geometry**, then delete only vertices that are in no edge. Keep loose *edges*: they are stitches. |
 | "Collider vertex count changes" | Apply the modifiers that add or remove vertices (for example Remesh) on the colliders. |
 | "a deform modifier changes the vertex count" | Remove that modifier (for example a Mesh Sequence Cache) from the cloth object. |
-| The cloth goes through a collider | Increase **Substeps** or **Collider distance**. Make the collider a closed mesh. |
+| The cloth goes through a collider | Increase **Substeps** or **Collider distance**. Make the collider a closed mesh. For a thin collider that moves fast, turn on **Fast colliders**. |
 | A sharp collider edge or corner pokes through the cloth | Contact is checked only between cloth **vertices** and collider faces. A sharp edge can go between two cloth vertices. Use a finer cloth mesh near the edge, round (bevel) the collider edges, or increase **Collider distance**. |
 | The cloth jitters or stretches too much | Increase **Iterations**. |
 | A bake fails | Read `<cache folder>/<object>/nedo.log`. |
@@ -329,14 +413,30 @@ name and parameters.
 
 The add-on writes NeDO's own job format (`garment.npz`, `body.npz`, `plan.yaml`), plus these keys that only
 the bundled solver reads: `pin_mask`, `pin_positions` (pins per frame), `face_tri_ke`, `face_tri_ka`,
-`face_edge_ke`, `face_density` (material per face) and `vertex_friction`.
+`face_edge_ke`, `face_density` (material per face), `vertex_friction`, `soft_pin_ids` and `soft_pin_positions`,
+`wind_velocity` (per frame), `face_tear_ratio` and `face_plastic_*` (tearing, plasticity), and `tets`,
+`tet_lame`, `tet_density` (soft bodies, their inside vertices last). Plan keys: `wind_turbulence`,
+`solver.track_body` (fast colliders). Soft bodies also run NeDO's own tet scenes
+(`examples/configs/squishy-ball.yaml`).
 
 ### Checks
 
 - `tests/blender_features.py`: a headless bake of every add-on feature through the installed add-on, with
   checks: `blender -b --factory-startup -P tests/blender_features.py -- <work dir> <NVIDIA|WEBGPU|CPU|CUDA>`.
+- `tests/blender_gui.py`: the add-on in a real Blender window, installed from its zip into an empty profile:
+  Install from Disk, the preferences, every button (Check devices, Bake with NeDO with live preview, Esc,
+  Bake to shape keys, Ctrl+Z, Remove bake), the panels for cloth, wind, tearing and soft bodies, and save and
+  reopen, with a screenshot of each step:
+  `BLENDER_USER_RESOURCES=<empty dir> blender --enable-event-simulate -P tests/blender_gui.py -- <out dir> <zip> <WEBGPU|NVIDIA>`
+  (Linux: a display, or Xvfb).
 - `tests/gpu_vs_cpu_ops.py <plan> <warm>`: GPU kernels against the NumPy backend (`NEDO_DEVICE=cuda` for CUDA,
-  `NEDO_MIXED_MATERIAL=1` for a different material on each face).
+  `NEDO_MIXED_MATERIAL=1` for a different material on each face, `NEDO_FORCE=1` for an external force,
+  `NEDO_MUTATE=1` for torn faces and plastic rest shapes). A tet plan (squishy-ball) checks the soft-body kernel.
+- `tests/body_track_check.py [webgpu] [cuda]`: the fast-collider contact on a thin paddle, NumPy against the GPUs.
+- `tests/inside_parity_check.py [webgpu] [warp]`: inside or outside a collider (an open ground plane, a box, a
+  sphere), NumPy and WebGPU against Warp's ray parity test, which nedo and the CUDA backend use.
+- `python -m nedo_solver.geometry`, `.damage`, `.forces`, `.softbody`: self-checks of the soft-body energy,
+  tearing and plasticity, wind and the soft-body cage.
 - `tests/gpu_retry_check.py <plan> <steps>`: the step-retry paths (buffer growth, more prepare rounds) give the normal result.
 - `tests/cuda_net_check.py <plan> [calls]`: CUDA fp16 network against the NumPy network, and kernel times.
 - `tests/gemm_check.py`: WebGPU GEMM against NumPy.

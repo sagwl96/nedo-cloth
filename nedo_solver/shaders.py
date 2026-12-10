@@ -278,6 +278,16 @@ kernel("predict", [("pos", "f"), ("vel", "f"), ("pvel", "f"), ("inertial", "fw")
     st_goal(i, t);
 """, vec3=("pos", "vel", "pvel", "inertial", "goal"))
 
+kernel("push_out", [("x", "fw"), ("pts", "f"), ("nrm", "f")], [("n", "u32"), ("nc", "u32"), ("radius", "f32")], """
+    if (i >= P.n) { return; }
+    var p = ld_x(i);
+    for (var c = 0u; c < P.nc; c++) {
+        let n = ld_nrm(i * P.nc + c);
+        p += max(P.radius - dot(p - ld_pts(i * P.nc + c), n), 0.0) * n;
+    }
+    st_x(i, p);
+""", vec3=("x", "pts", "nrm"))
+
 kernel("set_pins", [("x", "fw"), ("ids", "u"), ("pins", "f")], [("n", "u32")], """
     if (i >= P.n) { return; }
     st_x(ids[i], ld_pins(i));
@@ -291,7 +301,7 @@ kernel("axpy3", [("out", "fw"), ("a", "f"), ("b", "f")], [("n", "u32"), ("sa", "
 # ---- energy gradient
 kernel("vertex_grad",
        [("x", "f"), ("inertial", "f"), ("current", "f"), ("vmat", "f"), ("bpts", "f"), ("bdisp", "f"),
-        ("bnrm", "f"), ("grad", "fa")],
+        ("bnrm", "f"), ("fext", "f"), ("grad", "fa")],
        [("n", "u32"), ("nc", "u32"), ("dt", "f32"), ("gravity", "f32"), ("radius", "f32"), ("k", "f32"),
         ("eps", "f32")], """
     if (i >= P.n) { return; }
@@ -300,6 +310,7 @@ kernel("vertex_grad",
     let mu = vmat[2u * i + 1u];
     var g = m * (xi - ld_inertial(i)) / (P.dt * P.dt);
     g.y += P.gravity * m;
+    g -= ld_fext(i);
     for (var c = 0u; c < P.nc; c++) {
         let s = i * P.nc + c;
         let n = ld_bnrm(s);
@@ -312,11 +323,33 @@ kernel("vertex_grad",
         }
     }
     st_grad(i, g);
-""", vec3=("x", "inertial", "current", "bpts", "bdisp", "bnrm", "grad"))
+""", vec3=("x", "inertial", "current", "bpts", "bdisp", "bnrm", "fext", "grad"))
+
+kernel("tet_grad", [("x", "f"), ("tets", "u"), ("tdm", "f"), ("tvol", "f"), ("tlame", "f"), ("grad", "fa")],
+       [("nt", "u32")], """
+    // Stable Neo-Hookean soft-body tets (cpu geometry.tet_neo_hookean); tdm: row-major 3x3 Dm^-1
+    if (i >= P.nt) { return; }
+    let a = tets[4u * i]; let b = tets[4u * i + 1u]; let c = tets[4u * i + 2u]; let d = tets[4u * i + 3u];
+    let xa = ld_x(a);
+    let e0 = ld_x(b) - xa; let e1 = ld_x(c) - xa; let e2 = ld_x(d) - xa;
+    let m = 9u * i;
+    let f0 = e0 * tdm[m] + e1 * tdm[m + 3u] + e2 * tdm[m + 6u];
+    let f1 = e0 * tdm[m + 1u] + e1 * tdm[m + 4u] + e2 * tdm[m + 7u];
+    let f2 = e0 * tdm[m + 2u] + e1 * tdm[m + 5u] + e2 * tdm[m + 8u];
+    let c0 = cross(f1, f2); let c1 = cross(f2, f0); let c2 = cross(f0, f1);
+    let mu = tlame[2u * i]; let lam = tlame[2u * i + 1u];
+    let pr = lam * (dot(f0, c0) - 1.0 - mu / lam);
+    let vol = tvol[i];
+    let p0 = vol * (mu * f0 + pr * c0); let p1 = vol * (mu * f1 + pr * c1); let p2 = vol * (mu * f2 + pr * c2);
+    let gj = p0 * tdm[m] + p1 * tdm[m + 1u] + p2 * tdm[m + 2u];
+    let gk = p0 * tdm[m + 3u] + p1 * tdm[m + 4u] + p2 * tdm[m + 5u];
+    let gl = p0 * tdm[m + 6u] + p1 * tdm[m + 7u] + p2 * tdm[m + 8u];
+    add_grad(a, -gj - gk - gl); add_grad(b, gj); add_grad(c, gk); add_grad(d, gl);
+""", vec3=("x", "grad"))
 
 kernel("elastic_grad",
        [("x", "f"), ("faces", "u"), ("dm", "f"), ("area", "f"), ("fmat", "f"), ("hinges", "u"), ("bw", "f"),
-        ("grad", "fa")],
+        ("brest", "f"), ("grad", "fa")],
        [("nf", "u32"), ("nh", "u32")], """
     if (i < P.nf) {
         let a = faces[3u * i]; let b = faces[3u * i + 1u]; let c = faces[3u * i + 2u];
@@ -346,7 +379,9 @@ kernel("elastic_grad",
             let n1 = first / al; let n2 = second / bl; let tg = edge / el;
             let cr = cross(n1, n2);
             let cosine = dot(n1, n2); let sine = dot(tg, cr);
-            let angle = atan2(sine, cosine);
+            var angle = atan2(sine, cosine) - brest[i];
+            if (angle > 3.14159265358979) { angle -= 6.28318530717959; }
+            if (angle < -3.14159265358979) { angle += 6.28318530717959; }
             let scale = bw[i] * angle / (cosine * cosine + sine * sine);
             let dc = -sine * scale; let ds = cosine * scale;
             let q1 = dc * n2 + ds * cross(n2, tg);
@@ -975,9 +1010,10 @@ kernel("body_bounds", [("bx", "f"), ("bfaces", "u"), ("groups", "u"), ("gb", "fw
     st_gb(3u * i + 2u, ld_bx(bfaces[3u * groups[i * 32u]]));
 """, vec3=("bx", "gb"))
 
-kernel("body_query", [("x", "f"), ("bnext", "f"), ("bcur", "f"), ("bfaces", "u"), ("groups", "u"), ("gb", "f"),
+kernel("body_query", [("x", "f"), ("bs", "f"), ("bnext", "f"), ("bcur", "f"), ("bfaces", "u"), ("groups", "u"), ("gb", "f"),
                       ("crange", "u"), ("pts", "fw"), ("disp", "fw"), ("nrm", "fw")],
-       [("n", "u32"), ("nc", "u32")], """
+       [("n", "u32"), ("nc", "u32"), ("track", "u32")], """
+    // bs: the collider the closest point is found on (bnext; bcur with track, then carried to bnext)
     if (i >= P.n * P.nc) { return; }
     let v = i / P.nc; let comp = i % P.nc;
     let g0 = crange[comp]; let g1 = crange[comp + 1u];
@@ -992,7 +1028,7 @@ kernel("body_query", [("x", "f"), ("bnext", "f"), ("bcur", "f"), ("bfaces", "u")
         for (var j = 0u; j < 32u; j++) {
             let f = groups[g * 32u + j];
             if (f == 0xffffffffu) { continue; }
-            let pa = ld_bnext(bfaces[3u * f]); let pb = ld_bnext(bfaces[3u * f + 1u]); let pc = ld_bnext(bfaces[3u * f + 2u]);
+            let pa = ld_bs(bfaces[3u * f]); let pb = ld_bs(bfaces[3u * f + 1u]); let pc = ld_bs(bfaces[3u * f + 2u]);
             let e0 = pb - pa; let e1 = pc - pa; let e2 = pc - pb;
             if (length(cross(e0, e1)) / (dot(e0, e0) + dot(e1, e1) + dot(e2, e2)) < 1e-6) { continue; }
             let uv = ericson(pa, pb, pc, p);
@@ -1001,43 +1037,48 @@ kernel("body_query", [("x", "f"), ("bnext", "f"), ("bcur", "f"), ("bfaces", "u")
             if (d < bestd) { bestd = d; bf = f; buv = uv; }
         }
     }
-    // inside test: >= 2 of 3 axis rays have a back-face first hit (Warp mesh_query_inside_ray_tracing)
-    var votes = 0u;
-    for (var axis = 0u; axis < 3u; axis++) {
-        let o1 = (axis + 1u) % 3u; let o2 = (axis + 2u) % 3u;
-        var tmin = 3.0e38; var dsign = 0.0;
-        for (var g = g0; g < g1; g++) {
-            let lo = ld_gb(3u * g); let hi = ld_gb(3u * g + 1u);
-            if (p[o1] < lo[o1] || p[o1] > hi[o1] || p[o2] < lo[o2] || p[o2] > hi[o2] || hi[axis] < p[axis]) { continue; }
-            if (lo[axis] - p[axis] > tmin) { continue; }
-            for (var j = 0u; j < 32u; j++) {
-                let f = groups[g * 32u + j];
-                if (f == 0xffffffffu) { continue; }
-                let a = ld_bnext(bfaces[3u * f]) - p; let b = ld_bnext(bfaces[3u * f + 1u]) - p; let c = ld_bnext(bfaces[3u * f + 2u]) - p;
-                let U = c[o1] * b[o2] - c[o2] * b[o1];
-                let V = a[o1] * c[o2] - a[o2] * c[o1];
-                let W = b[o1] * a[o2] - b[o2] * a[o1];
-                if ((U < 0.0 || V < 0.0 || W < 0.0) && (U > 0.0 || V > 0.0 || W > 0.0)) { continue; }
-                let det = U + V + W;
-                if (det == 0.0) { continue; }
-                let t = (U * a[axis] + V * b[axis] + W * c[axis]) / det;
-                if (t >= 0.0 && t < tmin) { tmin = t; dsign = det; }
-            }
+    // inside: a ray along cpu.RAY crosses the surface an odd number of times (Warp mesh_query_point_sign_parity,
+    // nedo's body query; intersect_ray_tri_woop with kz = y, kx = z, ky = x)
+    let D = vec3f(1.0297009944915771, 1.0864722728729248, 1.0346949100494385);
+    let sx = D.z / D.y; let sy = D.x / D.y; let sz = 1.0 / D.y;
+    var hits = 0u;
+    for (var g = g0; g < g1; g++) {
+        let t0 = (ld_gb(3u * g) - p) / D; let t1 = (ld_gb(3u * g + 1u) - p) / D;
+        if (min(min(t1.x, t1.y), t1.z) < max(max(max(t0.x, t0.y), t0.z), 0.0)) { continue; }
+        for (var j = 0u; j < 32u; j++) {
+            let f = groups[g * 32u + j];
+            if (f == 0xffffffffu) { continue; }
+            let a = ld_bs(bfaces[3u * f]) - p; let b = ld_bs(bfaces[3u * f + 1u]) - p; let c = ld_bs(bfaces[3u * f + 2u]) - p;
+            let ax = a.z - sx * a.y; let ay = a.x - sy * a.y;
+            let bx = b.z - sx * b.y; let by = b.x - sy * b.y;
+            let cx = c.z - sx * c.y; let cy = c.x - sy * c.y;
+            let U = cx * by - cy * bx; let V = ax * cy - ay * cx; let W = bx * ay - by * ax;
+            if ((U < 0.0 || V < 0.0 || W < 0.0) && (U > 0.0 || V > 0.0 || W > 0.0)) { continue; }
+            let det = U + V + W;
+            if (det == 0.0) { continue; }
+            let T = sz * (U * a.y + V * b.y + W * c.y);
+            if (T == 0.0 || (T > 0.0) == (det > 0.0)) { hits += 1u; }
         }
-        if (dsign < 0.0) { votes += 1u; }
     }
-    let sgn = select(1.0, -1.0, votes >= 2u);
+    let sgn = select(1.0, -1.0, (hits & 1u) == 1u);
     let ia = bfaces[3u * bf]; let ib = bfaces[3u * bf + 1u]; let ic = bfaces[3u * bf + 2u];
-    let pa = ld_bnext(ia); let pb = ld_bnext(ib); let pc = ld_bnext(ic);
+    var pa = ld_bs(ia); var pb = ld_bs(ib); var pc = ld_bs(ic);
     let u = buv.x; let w = 1.0 - buv.x - buv.y; let vv = buv.y;
-    let q = u * pa + vv * pb + w * pc;
+    var q = u * pa + vv * pb + w * pc;
     let rel = p - q; let ln = length(rel);
     var n = normalize(cross(pb - pa, pc - pa));
     if (ln > 1e-7) { n = sgn * (rel / ln); }
+    if (P.track == 1u) {  // carry the point and normal with the face (cpu.carry)
+        let t0 = normalize(pb - pa); let f0 = normalize(cross(pb - pa, pc - pa)); let s0 = cross(f0, t0);
+        pa = ld_bnext(ia); pb = ld_bnext(ib); pc = ld_bnext(ic);
+        let t1 = normalize(pb - pa); let f1 = normalize(cross(pb - pa, pc - pa)); let s1 = cross(f1, t1);
+        n = dot(n, t0) * t1 + dot(n, s0) * s1 + dot(n, f0) * f1;
+        q = u * pa + vv * pb + w * pc;
+    }
     st_pts(i, q);
     st_disp(i, (pa - ld_bcur(ia)) * u + (pb - ld_bcur(ib)) * vv + (pc - ld_bcur(ic)) * w);
     st_nrm(i, n);
-""", vec3=("x", "bnext", "bcur", "gb", "pts", "disp", "nrm"))
+""", vec3=("x", "bs", "bnext", "bcur", "gb", "pts", "disp", "nrm"))
 
 
 def kernel_source(name):

@@ -435,6 +435,18 @@ def predict(ga: IA, gs: int, pos: FA, vel: FA, pvel: FA, inertial: FA, goal: FA,
 
 
 @kernel
+def push_out(ga: IA, gs: int, x: FA, pts: FA, nrm: FA, n: int, nc: int, radius: float):
+    i = wp.tid()
+    if ga[gs] == 0 or i >= n:
+        return
+    p = ld(x, i)
+    for c in range(nc):
+        nn = ld(nrm, i * nc + c)
+        p = p + wp.max(radius - wp.dot(p - ld(pts, i * nc + c), nn), 0.0) * nn
+    st(x, i, p)
+
+
+@kernel
 def set_pins(ga: IA, gs: int, x: FA, ids: IA, pins: FA, n: int):
     i = wp.tid()
     if ga[gs] == 0 or i >= n:
@@ -443,7 +455,8 @@ def set_pins(ga: IA, gs: int, x: FA, ids: IA, pins: FA, n: int):
 
 
 @kernel
-def vertex_grad(ga: IA, gs: int, x: FA, inertial: FA, current: FA, vmat: FA, bpts: FA, bdisp: FA, bnrm: FA, grad: FA,
+def vertex_grad(ga: IA, gs: int, x: FA, inertial: FA, current: FA, vmat: FA, bpts: FA, bdisp: FA, bnrm: FA, fext: FA,
+                grad: FA,
                 n: int, nc: int, dt: float, gravity: float, radius: float, k: float, eps: float):
     i = wp.tid()
     if ga[gs] == 0 or i >= n:
@@ -453,6 +466,7 @@ def vertex_grad(ga: IA, gs: int, x: FA, inertial: FA, current: FA, vmat: FA, bpt
     mu = vmat[2 * i + 1]
     g = m * (xi - ld(inertial, i)) / (dt * dt)
     g[1] = g[1] + gravity * m
+    g = g - ld(fext, i)
     for c in range(nc):
         s = i * nc + c
         nrm = ld(bnrm, s)
@@ -465,8 +479,45 @@ def vertex_grad(ga: IA, gs: int, x: FA, inertial: FA, current: FA, vmat: FA, bpt
 
 
 @kernel
-def elastic_grad(ga: IA, gs: int, x: FA, faces: IA, dm: FA, area: FA, fmat: FA, hinges: IA, bw: FA, grad: FA,
-                 nf: int, nh: int):
+def tet_grad(ga: IA, gs: int, x: FA, tets: IA, tdm: FA, tvol: FA, tlame: FA, grad: FA, nt: int):
+    """Stable Neo-Hookean soft-body tets (shaders tet_grad); tdm: row-major 3x3 Dm^-1."""
+    i = wp.tid()
+    if ga[gs] == 0 or i >= nt:
+        return
+    a = tets[4 * i]
+    b = tets[4 * i + 1]
+    c = tets[4 * i + 2]
+    d = tets[4 * i + 3]
+    xa = ld(x, a)
+    e0 = ld(x, b) - xa
+    e1 = ld(x, c) - xa
+    e2 = ld(x, d) - xa
+    m = 9 * i
+    f0 = e0 * tdm[m] + e1 * tdm[m + 3] + e2 * tdm[m + 6]
+    f1 = e0 * tdm[m + 1] + e1 * tdm[m + 4] + e2 * tdm[m + 7]
+    f2 = e0 * tdm[m + 2] + e1 * tdm[m + 5] + e2 * tdm[m + 8]
+    c0 = wp.cross(f1, f2)
+    c1 = wp.cross(f2, f0)
+    c2 = wp.cross(f0, f1)
+    mu = tlame[2 * i]
+    lam = tlame[2 * i + 1]
+    pr = lam * (wp.dot(f0, c0) - 1.0 - mu / lam)
+    vol = tvol[i]
+    p0 = vol * (mu * f0 + pr * c0)
+    p1 = vol * (mu * f1 + pr * c1)
+    p2 = vol * (mu * f2 + pr * c2)
+    gj = p0 * tdm[m] + p1 * tdm[m + 1] + p2 * tdm[m + 2]
+    gk = p0 * tdm[m + 3] + p1 * tdm[m + 4] + p2 * tdm[m + 5]
+    gl = p0 * tdm[m + 6] + p1 * tdm[m + 7] + p2 * tdm[m + 8]
+    add(grad, a, -gj - gk - gl)
+    add(grad, b, gj)
+    add(grad, c, gk)
+    add(grad, d, gl)
+
+
+@kernel
+def elastic_grad(ga: IA, gs: int, x: FA, faces: IA, dm: FA, area: FA, fmat: FA, hinges: IA, bw: FA, brest: FA,
+                 grad: FA, nf: int, nh: int):
     i = wp.tid()
     if ga[gs] == 0:
         return
@@ -524,7 +575,11 @@ def elastic_grad(ga: IA, gs: int, x: FA, faces: IA, dm: FA, area: FA, fmat: FA, 
             cr = wp.cross(n1, n2)
             cosine = wp.dot(n1, n2)
             sine = wp.dot(tg, cr)
-            angle = wp.atan2(sine, cosine)
+            angle = wp.atan2(sine, cosine) - brest[i]
+            if angle > 3.14159265358979:
+                angle = angle - 6.28318530717959
+            if angle < -3.14159265358979:
+                angle = angle + 6.28318530717959
             scale = bw[i] * angle / (cosine * cosine + sine * sine)
             dc = -sine * scale
             ds = cosine * scale
@@ -1149,121 +1204,14 @@ def gate(ga: IA, gs: int, flags: IA, live: IA, dstate: IA, table: IA, args: IA, 
             status[3] = status[3] + 1
 
 
-# ---- collider closest point
-@kernel
-def body_bounds(ga: IA, gs: int, bx: FA, bfaces: IA, groups: IA, gb: FA, ng: int):
-    i = wp.tid()
-    if ga[gs] == 0 or i >= ng:
-        return
-    lo = wp.vec3(3.0e38)
-    hi = wp.vec3(-3.0e38)
-    for j in range(32):
-        f = groups[i * 32 + j]
-        if f < 0:
-            continue
-        for c in range(3):
-            p = ld(bx, bfaces[3 * f + c])
-            lo = wp.min(lo, p)
-            hi = wp.max(hi, p)
-    st(gb, 3 * i, lo)
-    st(gb, 3 * i + 1, hi)
-    st(gb, 3 * i + 2, ld(bx, bfaces[3 * groups[i * 32]]))
-
-
-@kernel
-def body_query(ga: IA, gs: int, x: FA, bnext: FA, bcur: FA, bfaces: IA, groups: IA, gb: FA, crange: IA,
-               pts: FA, disp: FA, nrm: FA, n: int, nc: int):
-    i = wp.tid()
-    if ga[gs] == 0 or i >= n * nc:
-        return
-    v = i // nc
-    comp = i % nc
-    g0 = crange[comp]
-    g1 = crange[comp + 1]
-    p = ld(x, v)
-    best = float(3.0e38)
-    for g in range(g0, g1):
-        da = p - ld(gb, 3 * g + 2)
-        best = wp.min(best, wp.dot(da, da))
-    bf = int(0)
-    buv = wp.vec2(1.0, 0.0)
-    bestd = float(3.0e38)
-    for g in range(g0, g1):
-        gap = wp.max(wp.max(ld(gb, 3 * g) - p, p - ld(gb, 3 * g + 1)), wp.vec3(0.0))
-        if wp.dot(gap, gap) > wp.min(best, bestd):
-            continue
-        for j in range(32):
-            f = groups[g * 32 + j]
-            if f < 0:
-                continue
-            pa = ld(bnext, bfaces[3 * f])
-            pb = ld(bnext, bfaces[3 * f + 1])
-            pc = ld(bnext, bfaces[3 * f + 2])
-            e0 = pb - pa
-            e1 = pc - pa
-            e2 = pc - pb
-            if wp.length(wp.cross(e0, e1)) / (wp.dot(e0, e0) + wp.dot(e1, e1) + wp.dot(e2, e2)) < 1e-6:
-                continue
-            uv = ericson(pa, pb, pc, p)
-            q = uv[0] * pa + uv[1] * pb + (1.0 - uv[0] - uv[1]) * pc
-            d = wp.dot(q - p, q - p)
-            if d < bestd:
-                bestd = d
-                bf = f
-                buv = uv
-    votes = int(0)
-    for axis in range(3):
-        o1 = (axis + 1) % 3
-        o2 = (axis + 2) % 3
-        tmin = float(3.0e38)
-        dsign = float(0.0)
-        for g in range(g0, g1):
-            lo = ld(gb, 3 * g)
-            hi = ld(gb, 3 * g + 1)
-            if p[o1] < lo[o1] or p[o1] > hi[o1] or p[o2] < lo[o2] or p[o2] > hi[o2] or hi[axis] < p[axis]:
-                continue
-            if lo[axis] - p[axis] > tmin:
-                continue
-            for j in range(32):
-                f = groups[g * 32 + j]
-                if f < 0:
-                    continue
-                a = ld(bnext, bfaces[3 * f]) - p
-                b = ld(bnext, bfaces[3 * f + 1]) - p
-                c = ld(bnext, bfaces[3 * f + 2]) - p
-                U = c[o1] * b[o2] - c[o2] * b[o1]
-                V = a[o1] * c[o2] - a[o2] * c[o1]
-                W = b[o1] * a[o2] - b[o2] * a[o1]
-                if (U < 0.0 or V < 0.0 or W < 0.0) and (U > 0.0 or V > 0.0 or W > 0.0):
-                    continue
-                det = U + V + W
-                if det == 0.0:
-                    continue
-                t = (U * a[axis] + V * b[axis] + W * c[axis]) / det
-                if t >= 0.0 and t < tmin:
-                    tmin = t
-                    dsign = det
-        if dsign < 0.0:
-            votes += 1
-    sgn = wp.where(votes >= 2, -1.0, 1.0)
-    ia = bfaces[3 * bf]
-    ib = bfaces[3 * bf + 1]
-    ic = bfaces[3 * bf + 2]
-    pa = ld(bnext, ia)
-    pb = ld(bnext, ib)
-    pc = ld(bnext, ic)
-    u = buv[0]
-    vv = buv[1]
-    w = 1.0 - buv[0] - buv[1]
-    q = u * pa + vv * pb + w * pc
-    rel = p - q
-    ln = wp.length(rel)
-    nn = wp.normalize(wp.cross(pb - pa, pc - pa))
-    if ln > 1e-7:
-        nn = sgn * (rel / ln)
-    st(pts, i, q)
-    st(disp, i, (pa - ld(bcur, ia)) * u + (pb - ld(bcur, ib)) * vv + (pc - ld(bcur, ic)) * w)
-    st(nrm, i, nn)
+@wp.func
+def carry(n: wp.vec3, pa: wp.vec3, pb: wp.vec3, pc: wp.vec3, qa: wp.vec3, qb: wp.vec3, qc: wp.vec3):
+    """cpu.carry: normal n of face (pa, pb, pc), turned with the face as it moves to (qa, qb, qc)."""
+    t0 = wp.normalize(pb - pa)
+    f0 = wp.normalize(wp.cross(pb - pa, pc - pa))
+    t1 = wp.normalize(qb - qa)
+    f1 = wp.normalize(wp.cross(qb - qa, qc - qa))
+    return wp.dot(n, t0) * t1 + wp.dot(n, wp.cross(f0, t0)) * wp.cross(f1, t1) + wp.dot(n, f0) * f1
 
 
 # ---- collider closest point through Warp's BVH (as nedo BodyContactQuery in graph mode; CUDA backend only)
@@ -1297,8 +1245,8 @@ def body_far(pts: FA, disp: FA, nrm: FA, i: int, p: wp.vec3):
 
 
 @wp.kernel
-def body_mesh_query(x: FA, bnext: FA, bcur: FA, meshes: wp.array(dtype=wp.uint64), cfaces: IA, foff: IA, lo: F2,
-                    hi: F2, cull: float, prev: IA, pts: FA, disp: FA, nrm: FA, nc: int):
+def body_mesh_query(x: FA, bs: FA, bnext: FA, bcur: FA, meshes: wp.array(dtype=wp.uint64), cfaces: IA, foff: IA, lo: F2,
+                    hi: F2, cull: float, prev: IA, pts: FA, disp: FA, nrm: FA, nc: int, track: int):
     i = wp.tid()
     v = i // nc
     c = i % nc
@@ -1311,10 +1259,10 @@ def body_mesh_query(x: FA, bnext: FA, bcur: FA, meshes: wp.array(dtype=wp.uint64
     r = float(1.0e8)
     pf = prev[i]
     if pf >= 0:  # last step's face bounds the search radius
-        uv = ericson(ld(bnext, cfaces[3 * (base + pf)]), ld(bnext, cfaces[3 * (base + pf) + 1]),
-                     ld(bnext, cfaces[3 * (base + pf) + 2]), p)
-        q = (uv[0] * ld(bnext, cfaces[3 * (base + pf)]) + uv[1] * ld(bnext, cfaces[3 * (base + pf) + 1])
-             + (1.0 - uv[0] - uv[1]) * ld(bnext, cfaces[3 * (base + pf) + 2]))
+        uv = ericson(ld(bs, cfaces[3 * (base + pf)]), ld(bs, cfaces[3 * (base + pf) + 1]),
+                     ld(bs, cfaces[3 * (base + pf) + 2]), p)
+        q = (uv[0] * ld(bs, cfaces[3 * (base + pf)]) + uv[1] * ld(bs, cfaces[3 * (base + pf) + 1])
+             + (1.0 - uv[0] - uv[1]) * ld(bs, cfaces[3 * (base + pf) + 2]))
         r = wp.min(r, wp.length(p - q) * 1.001 + 1.0e-4)
     res = wp.mesh_query_point_sign_parity(meshes[c], p, r)
     if not res.result:
@@ -1326,9 +1274,9 @@ def body_mesh_query(x: FA, bnext: FA, bcur: FA, meshes: wp.array(dtype=wp.uint64
     ia = cfaces[3 * (base + f)]
     ib = cfaces[3 * (base + f) + 1]
     ic = cfaces[3 * (base + f) + 2]
-    pa = ld(bnext, ia)
-    pb = ld(bnext, ib)
-    pc = ld(bnext, ic)
+    pa = ld(bs, ia)
+    pb = ld(bs, ib)
+    pc = ld(bs, ic)
     u = res.u
     vv = res.v
     w = 1.0 - u - vv
@@ -1338,6 +1286,15 @@ def body_mesh_query(x: FA, bnext: FA, bcur: FA, meshes: wp.array(dtype=wp.uint64
     nn = wp.normalize(wp.cross(pb - pa, pc - pa))
     if ln > 1.0e-7:
         nn = res.sign * (rel / ln)
+    if track == 1:
+        qa = ld(bnext, ia)
+        qb = ld(bnext, ib)
+        qc = ld(bnext, ic)
+        nn = carry(nn, pa, pb, pc, qa, qb, qc)
+        pa = qa
+        pb = qb
+        pc = qc
+        q = u * pa + vv * pb + w * pc
     st(pts, i, q)
     st(disp, i, (pa - ld(bcur, ia)) * u + (pb - ld(bcur, ib)) * vv + (pc - ld(bcur, ic)) * w)
     st(nrm, i, nn)

@@ -46,7 +46,9 @@ def main():
     R, G = np.load(ref), np.load(got)
     plan, config, scene = load_plan_and_scene(Path(plan_path))
     model = build_model(scene.rest, scene.faces, config.material, config.physics, pinned=scene.pin_mask,
-                        filter_rings=config.solver.filter_rings)
+                        filter_rings=config.solver.filter_rings, tets=scene.tets, tet_lame=scene.tet_lame, tet_density=scene.tet_density,
+                        rest_exclusion_radius=config.solver.rest_exclusion_radius)
+    order = scene.vertex_order  # rollouts are in the scene's own order; the model in the solver's
     common = sorted(set(R["saved_steps"].tolist()) & set(G["saved_steps"].tolist()))
     if limit:
         common = [s for s in common if s <= limit]
@@ -61,6 +63,7 @@ def main():
         row = {"step": int(s), "max_err_mm": float(err.max() * 1e3), "mean_err_mm": float(err.mean() * 1e3)}
         if k % report_every == 0 or s == common[-1]:
             for tag, x in (("ref", a), ("port", b)):
+                x = x if order is None else x[order]
                 ratio = model.edge_ratios(x)
                 row[f"{tag}_edge_p99"] = round(float(np.quantile(ratio, 0.99)), 4)
                 row[f"{tag}_edge_max"] = round(float(ratio.max()), 4)

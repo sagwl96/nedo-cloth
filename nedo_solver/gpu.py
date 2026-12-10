@@ -265,6 +265,10 @@ class GpuSolver:
         b = g.buf
         self.faces, self.edges, self.hinges = b(m.faces, dtype=np.uint32), b(m.edges, dtype=np.uint32), b(m.hinges, dtype=np.uint32)
         self.dm, self.area, self.bw = b(m.dm_inverse.reshape(-1, 4)), b(m.face_area), b(m.bending_weight)
+        self.brest = b(m.bending_rest if len(m.hinges) else np.zeros(1, F32))
+        if m.tets is not None:  # soft bodies
+            self.tets, self.tdm = b(m.tets, dtype=np.uint32), b(m.tet_dm_inverse.reshape(-1, 9))
+            self.tvol, self.tlame = b(m.tet_volume), b(m.tet_lame)
         self.vmat = b(np.stack((m.vertex_mass, m.vertex_friction), 1))  # per vertex: mass, body friction
         self.fmat = b(m.face_stiffness)  # per face: stretch mu, bulk, slope
         self.pinned = b(m.pinned.astype(np.uint32), dtype=np.uint32)
@@ -300,6 +304,7 @@ class GpuSolver:
         self.snap = {name: vec() for name in ("pos", "vel", "pvel", "lastg", "lastu", "ref")}
         self.snap_small = b(nbytes=64)  # ls (16 B) | dstate (16 B) | live (16 B) | status (16 B)
         self.epos = vec()  # positions before finish(), for the energy metric
+        self.fext, self.force = vec(), None  # external force (wind): zero until a step passes one
         self.program, self.program_snapshot = None, None  # recorded steady-state step (see step)
 
         self.nc = 0
@@ -329,6 +334,18 @@ class GpuSolver:
     def describe(self):
         return self.g.describe()
 
+    def update_model(self, state):
+        """The model's faces, edges, material or rest state changed (tearing, plasticity): upload them, and
+        detect contacts again at the next step."""
+        g, m = self.g, self.model
+        for buf, a, dtype in ((self.faces, m.faces, np.uint32), (self.edges, m.edges, np.uint32),
+                              (self.dm, m.dm_inverse.reshape(-1, 4), F32), (self.area, m.face_area, F32),
+                              (self.fmat, m.face_stiffness, F32), (self.bw, m.bending_weight, F32),
+                              (self.brest, m.bending_rest, F32)):
+            if len(a):
+                g.write(buf, a, dtype)
+        self.has_snapshot = False
+
     def network_setup(self, weights):
         """Buffers and weights of the learned optimizer (see network)."""
         b, n, m = self.g.buf, self.n, self.model
@@ -343,7 +360,7 @@ class GpuSolver:
         self.w = {name: (b(weights[name + ".weight"]), b(weights[name + ".bias"])) for name in NET_LAYERS}
         self.norm = {name: (b(weights[name + ".weight"]), b(weights[name + ".bias"]))
                      for name in ("blocks.0.norm1", "blocks.0.norm2", "output_norm")}
-        ptr, nbr = cpu.mesh_graph(m.edges, n)
+        ptr, nbr = cpu.mesh_graph(m.network_edges, n)
         self.gptr, self.gnbr = b(ptr, dtype=np.uint32), b(nbr, dtype=np.uint32)
         self.free_count = float(max((~m.pinned).sum() * 3, 1))
 
@@ -417,9 +434,10 @@ class GpuSolver:
         """Contact pairs from the sorted grid (order, cell offsets) into self.pairs[kind]; counts in dstate."""
         r = self.config.query_radius
         if kind == "vt":
-            self.grun("query_vt", 0, self.n, True, x=x, faces=self.faces, order=order, offsets=off, cell=cell,
+            nv = self.model.collide_count  # soft-body inside vertices (last) never collide
+            self.grun("query_vt", 0, nv, True, x=x, faces=self.faces, order=order, offsets=off, cell=cell,
                       fptr=self.vt_fptr, fidx=self.vt_fidx, out=self.pairs["vt"], count=self.dstate,
-                      n=self.n, radius=r, cap=self.cap["vt"])
+                      n=nv, radius=r, cap=self.cap["vt"])
         else:
             self.grun("query_ee", 0, count, True, x=x, edges=self.edges, order=order, offsets=off,
                       cell=cell, fptr=self.ee_fptr, fidx=self.ee_fidx, out=self.pairs["ee"], count=self.dstate,
@@ -450,10 +468,14 @@ class GpuSolver:
         g, m, c = self.g, self.model, self.model.config
         body = (self.bpts, self.bdisp, self.bnrm) if self.nc else (self.dummy,) * 3
         g.run("vertex_grad", self.n, x=x, inertial=self.inertial, current=self.pos, vmat=self.vmat, bpts=body[0],
-              bdisp=body[1], bnrm=body[2], grad=self.grad, n=self.n, nc=self.nc, dt=c.dt, gravity=c.gravity,
+              bdisp=body[1], bnrm=body[2], fext=self.fext, grad=self.grad, n=self.n, nc=self.nc, dt=c.dt, gravity=c.gravity,
               radius=c.body_contact_radius, k=c.body_contact_stiffness, eps=self.eps)
         g.run("elastic_grad", max(len(m.faces), len(m.hinges)), x=x, faces=self.faces, dm=self.dm, area=self.area,
-              fmat=self.fmat, hinges=self.hinges, bw=self.bw, grad=self.grad, nf=len(m.faces), nh=len(m.hinges))
+              fmat=self.fmat, hinges=self.hinges, bw=self.bw, brest=self.brest, grad=self.grad, nf=len(m.faces),
+              nh=len(m.hinges))
+        if m.tets is not None:
+            g.run("tet_grad", len(m.tets), x=x, tets=self.tets, tdm=self.tdm, tvol=self.tvol, tlame=self.tlame,
+                  grad=self.grad, nt=len(m.tets))
         if c.cloth_contact_stiffness != 0.0:
             common = dict(x=x, current=self.pos, grad=self.grad, radius=c.cloth_contact_radius,
                           k=c.cloth_contact_stiffness, mu=self.mu_cloth, eps=self.eps)
@@ -529,6 +551,10 @@ class GpuSolver:
         same = mode == 0 or gstep == 0
         g.run("predict", self.n, pos=self.pos, vel=self.vel, pvel=self.pvel, inertial=self.inertial, goal=self.target,
               n=self.n, vel_scale=F32(dt * damping), dt=dt, gstep=gstep, mode=0 if same else mode)
+        if self.nc and self.config.track_body:  # fast colliders: start outside them (cpu.push_out)
+            g.run("push_out", self.n, x=self.target, pts=self.bpts, nrm=self.bnrm, n=self.n, nc=self.nc,
+                  radius=c.body_contact_radius)
+            same = False
         self.set_pins(self.inertial, pins)
         self.set_pins(self.target, pins)
         if not self.dat:
@@ -559,15 +585,20 @@ class GpuSolver:
     def body_contacts(self):
         """Closest collider point, its motion and the outward normal for every (vertex, collider component)."""
         g = self.g
-        g.run("body_bounds", self.ngroups, bx=self.bnext, bfaces=self.bfaces, groups=self.bgroups, gb=self.gb,
+        track = self.config.track_body
+        bs = self.bcur if track else self.bnext  # the collider the closest point is found on (cpu.BodyQuery)
+        g.run("body_bounds", self.ngroups, bx=bs, bfaces=self.bfaces, groups=self.bgroups, gb=self.gb,
               ng=self.ngroups)
-        g.run("body_query", self.n * self.nc, x=self.pos, bnext=self.bnext, bcur=self.bcur, bfaces=self.bfaces,
+        g.run("body_query", self.n * self.nc, x=self.pos, bs=bs, bnext=self.bnext, bcur=self.bcur, bfaces=self.bfaces,
               groups=self.bgroups, gb=self.gb, crange=self.crange, pts=self.bpts, disp=self.bdisp, nrm=self.bnrm,
-              n=self.n, nc=self.nc)
+              n=self.n, nc=self.nc, track=int(track))
 
-    def _step_writes(self, body_cur, body_next, pins, attach):
+    def _step_writes(self, body_cur, body_next, pins, attach, force=None):
         """Every per-step input upload (queue writes: they land before the step's first submit)."""
         g = self.g
+        if force is not None or self.force is not None:
+            g.write(self.fext, np.zeros((self.n, 3), F32) if force is None else force)
+            self.force = force
         g.write(self.status, np.zeros(3, np.uint32), np.uint32)  # per-step checks; status[3] (detections) stays
         if attach is not None:
             g.write(self.atarget, attach)
@@ -591,7 +622,7 @@ class GpuSolver:
         g.copy(self.ls_new, self.ls, 12)
         g.run("history", 3 * self.n, prop=proposal, cand=self.cand, lastu=self.lastu, n=self.n)
 
-    def step(self, state, body_cur, body_next, pins=None, attach=None, compute_energy=False):
+    def step(self, state, body_cur, body_next, pins=None, attach=None, compute_energy=False, force=None):
         """One time step, fully queued on the GPU; one status readback at the end. If a pair buffer overflowed or
         the prepare rounds ran out, the step is restored from its snapshot and run again (bigger buffer / 8 rounds)."""
         g = self.g
@@ -600,7 +631,7 @@ class GpuSolver:
             # Steady-state steps issue identical commands: replay the recorded step (like a CUDA graph).
             replay = self.program is not None and rounds is None and has_snapshot == self.program_snapshot
             record = not replay and rounds is None and self.started and os.environ.get("NEDO_SOLVER_REPLAY") != "0"
-            self._step_writes(body_cur, body_next, pins, attach)  # uploads stay outside the recording
+            self._step_writes(body_cur, body_next, pins, attach, force)  # uploads stay outside the recording
             if replay:
                 g.replay(self.program)
             else:
@@ -664,11 +695,13 @@ class GpuSolver:
         targets = None
         if self.stitch is not None and len(self.stitch[3]):
             targets = self.g.read(self.atarget, count=3 * len(self.stitch[3])).reshape(-1, 3)
+        force = self.force
         if not hasattr(self, "_pool"):
             self._pool = ThreadPoolExecutor(1)
 
         def work():
             if targets is not None:
                 self.energy.targets = targets
+            self.energy.force = force
             return self.energy.evaluate(*snap)[1]
         return self._pool.submit(work)

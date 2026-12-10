@@ -12,6 +12,8 @@ from pathlib import Path
 import numpy as np
 
 from .config import load_config, read_plan
+from .damage import Damage
+from .forces import wind_force
 from .model import build_model
 from .scene import Scene, generated_scene
 
@@ -63,9 +65,11 @@ def run_rollout(config_path, output_dir, weights_path=DEFAULT_WEIGHTS, device="a
     stitches = (scene.stitch_indices, scene.stitch_ratios) if len(scene.stitch_indices) else None
     model = build_model(scene.rest, scene.faces, config.material, config.physics, pinned=scene.pin_mask,
                         stitches=stitches, filter_rings=config.solver.filter_rings,
-                        face_material=scene.face_material, vertex_friction=scene.vertex_friction)
+                        face_material=scene.face_material, vertex_friction=scene.vertex_friction,
+                        tets=scene.tets, tet_lame=scene.tet_lame, tet_density=scene.tet_density,
+                        rest_exclusion_radius=config.solver.rest_exclusion_radius)
     att_k = plan.get("attachment_stiffness", 0.0)
-    att_ids = scene.attachment_ids if att_k else scene.attachment_ids[:0]
+    att_ids = scene.attach_ids() if att_k else scene.attachment_ids[:0]
     stitch = None
     if len(scene.stitch_indices) or len(att_ids):
         k = plan["stitch_stiffness"] if len(scene.stitch_indices) else 0.0
@@ -85,6 +89,17 @@ def run_rollout(config_path, output_dir, weights_path=DEFAULT_WEIGHTS, device="a
     if steps is None:
         steps = plan.get("steps", int(np.floor(float(scene.times[-1] - scene.times[0]) / dt + 1e-7)))
     saved_pos, saved_body, saved_steps = [state.positions.copy()], [previous_body], [0]
+    live = open(out / "live.f32", "wb")  # every saved frame as it is solved (the add-on's live preview)
+    live.write(np.ascontiguousarray(saved_pos[0], "<f4").tobytes())
+    live.flush()
+    # Wind: one force per frame (save_stride steps) from the last saved positions and their frame velocity.
+    turbulence, frame_dt = float(plan.get("wind_turbulence", 0.0)), save_stride * dt
+    force, wind_x, wind_v = None, state.positions.copy(), state.velocity.copy()
+    damage = None
+    if scene.damage is not None:  # tearing / plasticity, rate per second -> fraction per frame
+        pad = len(model.faces) - len(scene.faces)  # soft-body surface faces: they never tear or flow
+        d = {k: np.concatenate((v, np.zeros(pad))) for k, v in scene.damage.items()}
+        damage = Damage(model, d["tear"], d["stretch_yield"], d["bend_yield"], 1 - np.exp(-d["rate"] * frame_dt))
     started = time.monotonic()
     failure = None
     pending = []  # metric rows whose energy (a Future on the GPU backend) is still computing
@@ -105,14 +120,29 @@ def run_rollout(config_path, output_dir, weights_path=DEFAULT_WEIGHTS, device="a
             t = frame * dt
             body = scene.body_at(t)
             pins = scene.pins_at(t) if solver.has_pins else None
-            att = scene.targets(body) if has_att else None
+            att = scene.attach_targets(body, t) if has_att else None
             measure = frame % check_stride == 0 or frame == steps
-            terms = solver.step(state, previous_body, body, pins, att, compute_energy=measure)
+            if scene.wind_frames is not None and (frame - 1) % save_stride == 0:
+                t0 = (frame - 1) * dt
+                force = wind_force(wind_x, wind_v, model.faces, model.vertex_mass, scene.wind_at(t0), turbulence,
+                                   t0, frame_dt).astype(np.float32)
+            terms = solver.step(state, previous_body, body, pins, att, compute_energy=measure, force=force)
             previous_body = body
             if frame % save_stride == 0 or frame == steps:
                 saved_pos.append(solver.positions(state).copy() if hasattr(solver, "positions") else state.positions.copy())
                 saved_body.append(body)
                 saved_steps.append(frame)
+                live.write(np.ascontiguousarray(saved_pos[-1], "<f4").tobytes())
+                live.flush()
+                if scene.wind_frames is not None:
+                    wind_v = (saved_pos[-1] - wind_x) / np.float32(frame_dt)
+                    wind_x = saved_pos[-1]
+            if damage is not None and (damage.tears or frame % save_stride == 0):
+                # tears every step (a rip runs fast), plastic flow once per frame; the frame a face shows torn
+                x = saved_pos[-1] if saved_steps[-1] == frame else (
+                    solver.positions(state) if hasattr(solver, "positions") else state.positions)
+                if damage.update(x, -(-frame // save_stride), plastic=frame % save_stride == 0):
+                    solver.update_model(state)
             if measure:
                 x = saved_pos[-1] if saved_steps[-1] == frame else solver.positions(state)
                 ratio = model.edge_ratios(x)
@@ -127,13 +157,22 @@ def run_rollout(config_path, output_dir, weights_path=DEFAULT_WEIGHTS, device="a
         failure = f"{type(err).__name__}: {err}"
         raise
     finally:
+        live.close()
         result = {"case": path.stem, "weights": str(weights_path), "steps": state.frame, "total_steps": steps,
                   "status": "failed" if failure else "complete", "failure": failure,
                   "seconds": round(time.monotonic() - started, 3)}
-        np.savez(out / "rollout.npz", positions=np.stack(saved_pos), body_positions=np.stack(saved_body),
-                 faces=scene.faces, body_faces=scene.body_faces, component_id=scene.components,
+        extra = {}
+        if damage is not None:
+            result["damage"] = damage.stats()
+            extra["face_tear_frame"] = damage.tear_frame  # saved-frame index of each face's tear, -1: never
+        positions, faces = np.stack(saved_pos), scene.faces
+        if scene.vertex_order is not None:  # back to the scene's own vertex order
+            positions = positions[:, np.argsort(scene.vertex_order)]
+            faces = scene.vertex_order[model.faces]
+        np.savez(out / "rollout.npz", positions=positions, body_positions=np.stack(saved_body),
+                 faces=faces, body_faces=scene.body_faces, component_id=scene.components,
                  saved_steps=np.array(saved_steps), times=np.array(saved_steps) * dt, dt=dt * save_stride,
-                 metadata_json=json.dumps(result))
+                 metadata_json=json.dumps(result), **extra)
         (out / "result.json").write_text(json.dumps(result, indent=2))
     return result
 

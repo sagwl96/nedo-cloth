@@ -131,10 +131,12 @@ class CudaSolver(GpuSolver):
             self._body_meshes(np.asarray(body_faces), np.asarray(body_first, F32))
 
     def _body_meshes(self, faces, first):
-        """One Warp mesh (BVH) per collider component over the bnext buffer; refit every step."""
+        """One Warp mesh (BVH) per collider component over the bnext buffer (bcur with track_body: the closest
+        point is found there, then carried to bnext); refit every step."""
         dev, g = self.g.device, self.g
-        g.write(self.bnext, first)  # build each BVH on real positions
-        self.bvec = wp.array(ptr=self.bnext.f.ptr, dtype=wp.vec3, shape=(len(first),), device=dev)
+        self.bsearch = self.bcur if self.config.track_body else self.bnext
+        g.write(self.bsearch, first)  # build each BVH on real positions
+        self.bvec = wp.array(ptr=self.bsearch.f.ptr, dtype=wp.vec3, shape=(len(first),), device=dev)
         parts = [p[p >= 0].ravel() for p in self.body_parts]
         cf = [faces[ids].astype(np.int32) for ids in parts]
         self.meshes = [wp.Mesh(points=self.bvec, indices=wp.array(f.ravel(), dtype=wp.int32, device=dev)) for f in cf]
@@ -161,8 +163,9 @@ class CudaSolver(GpuSolver):
                    prims=prims, order=order, pv=pv, pc=pc, n=count, k=k)
         r = self.config.query_radius
         if kind == "vt":
-            self.grun("query_vt", 0, self.n, True, x=x, pv=pv, pc=pc, order=order, offsets=off, cell=cell,
-                      fptr=self.vt_fptr, fidx=self.vt_fidx, out=self.pairs["vt"], count=self.dstate, n=self.n,
+            nv = self.model.collide_count  # soft-body inside vertices (last) never collide
+            self.grun("query_vt", 0, nv, True, x=x, pv=pv, pc=pc, order=order, offsets=off, cell=cell,
+                      fptr=self.vt_fptr, fidx=self.vt_fidx, out=self.pairs["vt"], count=self.dstate, n=nv,
                       nprim=count, radius=r, cap=self.cap["vt"])
         else:
             self.grun("query_ee", 0, count, True, pv=pv, pc=pc, order=order, offsets=off, cell=cell,
@@ -192,12 +195,14 @@ class CudaSolver(GpuSolver):
         if self.stitch is not None and len(self.stitch[3]):
             targets = self.g.read(self.atarget, count=3 * len(self.stitch[3])).reshape(-1, 3)
         cloth = sums.numpy()
+        force = self.force
         if not hasattr(self, "_pool"):
             self._pool = ThreadPoolExecutor(1)
 
         def work():
             if targets is not None:
                 self.energy.targets = targets
+            self.energy.force = force
             terms = self.energy.evaluate(*snap)[1]
             terms["cloth_contact"], terms["cloth_friction"] = float(cloth[0]), float(cloth[1])
             return terms
@@ -208,11 +213,14 @@ class CudaSolver(GpuSolver):
         for m in self.meshes:
             m.refit()
         wp.launch(cuda_kernels.body_reset, self.nc, inputs=[self.blo, self.bhi], device=dev)
-        wp.launch(cuda_kernels.body_extent, self.cverts.shape[0],
-                  inputs=[self.bnext.f, self.cverts, self.ccomp, self.blo, self.bhi], device=dev)
+        track = self.config.track_body
+        for bx in (self.bnext, self.bcur) if track else (self.bnext,):  # track: the box covers the whole move
+            wp.launch(cuda_kernels.body_extent, self.cverts.shape[0],
+                      inputs=[bx.f, self.cverts, self.ccomp, self.blo, self.bhi], device=dev)
         wp.launch(cuda_kernels.body_mesh_query, self.n * self.nc,
-                  inputs=[self.pos.f, self.bnext.f, self.bcur.f, self.mesh_ids, self.cfaces, self.foff, self.blo,
-                          self.bhi, float(self.cull), self.prev_face, self.bpts.f, self.bdisp.f, self.bnrm.f, self.nc],
+                  inputs=[self.pos.f, self.bsearch.f, self.bnext.f, self.bcur.f, self.mesh_ids, self.cfaces, self.foff,
+                          self.blo, self.bhi, float(self.cull), self.prev_face, self.bpts.f, self.bdisp.f, self.bnrm.f,
+                          self.nc, int(track)],
                   device=dev)
 
     def network_setup(self, weights):

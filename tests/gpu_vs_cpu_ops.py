@@ -11,12 +11,29 @@ if os.environ.get("NEDO_DEVICE") == "cuda":  # same checks on the Warp backend
 from nedo_solver.solver import Solver, State
 
 
-def selftest_ops(model, weights, cand, inert, x, body, pairs, grad_ref, net_ref, ref_pos, proposal, dat_ref):
+def selftest_ops(model, weights, cand, inert, x, body, pairs, grad_ref, net_ref, ref_pos, proposal, dat_ref, force=None,
+                 energy=None, cpu=None):
     """Compare GPU ops with the CPU port on identical inputs."""
-    from nedo_solver.config import SolverConfig
-    s = GpuSolver(model, weights, np.zeros((0, 3), np.int64), np.zeros((0, 3), F32), SolverConfig())
+    s = GpuSolver(model, weights, np.zeros((0, 3), np.int64), np.zeros((0, 3), F32), config.solver)  # the plan's solver settings (query radius) as the CPU reference
     g = s.g
     print("GPU:", g.describe())
+    if os.environ.get("NEDO_MUTATE"):  # tearing / plasticity: change the model in place, upload, recompute the ref
+        rng = np.random.default_rng(2)
+        model.bending_rest[:] = rng.uniform(-1, 1, len(model.bending_rest))
+        torn = rng.random(len(model.faces)) < 0.05
+        model.face_stiffness[torn] = 0
+        model.faces[torn] = model.faces[torn][:, :1]
+        model.bending_weight[rng.random(len(model.hinges)) < 0.05] = 0
+        model.dm_inverse *= np.float32(0.9)
+        model.face_area *= np.float32(1.2)
+        s.update_model(None)
+        grad_ref = energy.gradient(cand, inert, x, body, pairs)
+        net_ref = (net_ref[0], *cpu.network(grad_ref, net_ref[0], model.pinned))
+        pairs_ref = cpu.detect(ref_pos)[1]  # torn faces drop out of the contacts
+        print(f"mutated model: {torn.sum()} torn faces, random rest angles")
+
+    else:
+        pairs_ref = pairs
 
     def rep(name, ref, got):
         err = np.abs(np.asarray(ref, np.float64) - got).max()
@@ -26,6 +43,8 @@ def selftest_ops(model, weights, cand, inert, x, body, pairs, grad_ref, net_ref,
     g.write(s.inertial, inert)
     g.write(s.cand, cand)
     g.write(s.ref, ref_pos)
+    if force is not None:
+        g.write(s.fext, force)
     if body is not None:
         s.nc = body[0].shape[1]
         s.bpts, s.bdisp, s.bnrm = (g.buf(a) for a in body)
@@ -49,11 +68,15 @@ def selftest_ops(model, weights, cand, inert, x, body, pairs, grad_ref, net_ref,
     g.write(s.prop, proposal)
     refresh = s.project(s.prop, s.cand)
     rep("DAT positions", dat_ref, g.read(s.outp, count=3 * s.n).reshape(-1, 3))
+    # detect in a fresh solver: the pair buffers above came from this test (the kernels' bind groups and dispatch
+    # sizes are made for the solver's own buffers)
+    s = GpuSolver(model, weights, np.zeros((0, 3), np.int64), np.zeros((0, 3), F32), config.solver)  # the plan's solver settings (query radius) as the CPU reference
+    s.g.write(s.ref, ref_pos)
     s.detect(s.ref)
     _, _, _, _, gp = s.readback()
-    A = set(zip(pairs.vt_v.tolist(), pairs.vt_f.tolist()))
+    A = set(zip(pairs_ref.vt_v.tolist(), pairs_ref.vt_f.tolist()))
     B = set(zip(gp.vt_v.tolist(), gp.vt_f.tolist()))
-    C = set(zip(pairs.ee_a.tolist(), pairs.ee_b.tolist()))
+    C = set(zip(pairs_ref.ee_a.tolist(), pairs_ref.ee_b.tolist()))
     D = set(zip(gp.ee_a.tolist(), gp.ee_b.tolist()))
     print(f"  gpu detect: VT ref {len(A)} gpu {len(B)} common {len(A & B)}; EE ref {len(C)} gpu {len(D)} common {len(C & D)}")
 
@@ -67,7 +90,10 @@ if os.environ.get("NEDO_MIXED_MATERIAL"):  # per-face material / per-vertex fric
                  vertex_friction=rng.uniform(0.1, 1.0, len(scene.rest)))
     print("mixed per-face material")
 model = build_model(scene.rest, scene.faces, config.material, config.physics, pinned=scene.pin_mask,
-                    filter_rings=config.solver.filter_rings, **mixed)
+                    filter_rings=config.solver.filter_rings, tets=scene.tets, tet_lame=scene.tet_lame,
+                    tet_density=scene.tet_density, rest_exclusion_radius=config.solver.rest_exclusion_radius, **mixed)
+if model.tets is not None:
+    print(f"soft body: {len(model.tets)} tets, {model.n_surface} of {len(model.rest)} vertices on the surface")
 w = load_weights(DEFAULT_WEIGHTS)
 dt = config.physics.dt
 s = Solver(model, w, scene.body_faces, scene.body_at(0), config.solver)
@@ -82,10 +108,16 @@ s.prepare(st, prev, body, None, None)
 for _ in range(3):
     s.iterate(st, None)
 ref, pairs = st.snapshot
+force = None
+if os.environ.get("NEDO_FORCE"):  # external force (wind) in the gradient
+    force = (np.random.default_rng(1).normal(size=st.candidate.shape) * 1e-3).astype(np.float32)
+    s.energy.force = force
+    print("external force")
 g = s.energy.gradient(st.candidate, st.inertial, st.positions, st.body, pairs)
 hist = st.history
 u, hp = s.network(g, hist, model.pinned)
 proposal = st.candidate + scale * u
 pos, refresh = s.dat.project(ref, pairs, proposal, st.candidate)
 print(f"pairs vt {len(pairs.vt_v)} ee {len(pairs.ee_a)}; DAT truncated {(np.abs(pos - proposal).max(1) > 0).sum()} vertices, refresh {refresh}")
-selftest_ops(model, w, st.candidate, st.inertial, st.positions, st.body, pairs, g, (hist, u, hp), ref, proposal, pos)
+selftest_ops(model, w, st.candidate, st.inertial, st.positions, st.body, pairs, g, (hist, u, hp), ref, proposal, pos,
+             force, s.energy, s)

@@ -207,7 +207,29 @@ def stretching(a, b, dm, area, mu, bulk, slope, values=False):
     return p0 * dm00 + p1 * dm01, p0 * dm10 + p1 * dm11
 
 
-def bending(x0, x1, x2, x3, weight, values=False):
+def tet_neo_hookean(x, tets, dm_inverse, volume, lame, values=False):
+    """Stable Neo-Hookean tetrahedra (nedo energy/tet.py): per-tet energy, or the gradient (T,4,3).
+    lame: (T,2) mu, lambda of each tet."""
+    t = tets.astype(np.int64)
+    xi = x[t[:, 0]]
+    ds = np.stack((x[t[:, 1]] - xi, x[t[:, 2]] - xi, x[t[:, 3]] - xi), -1)  # edge vectors as columns
+    f = ds @ dm_inverse
+    f0, f1, f2 = f[..., 0], f[..., 1], f[..., 2]
+    c0, c1, c2 = cross(f1, f2), cross(f2, f0), cross(f0, f1)
+    mu, lam = lame[:, 0], lame[:, 1]
+    stretch = dot(f0, c0) - 1 - mu / lam
+    if values:
+        invariant = dot(f0, f0) + dot(f1, f1) + dot(f2, f2)
+        return volume * (0.5 * mu * (invariant - 3) + 0.5 * lam * stretch * stretch - 0.5 * mu * mu / lam)
+    p = (lam * stretch)[:, None]
+    stress = np.stack((mu[:, None] * f0 + p * c0, mu[:, None] * f1 + p * c1, mu[:, None] * f2 + p * c2), -1)
+    h = volume[:, None, None] * stress @ np.swapaxes(dm_inverse, 1, 2)
+    gj, gk, gl = h[..., 0], h[..., 1], h[..., 2]
+    return np.stack((-gj - gk - gl, gj, gk, gl), 1)
+
+
+def bending(x0, x1, x2, x3, weight, values=False, rest=None):
+    """Dihedral bending 0.5 w (angle - rest)^2; rest None: flat (nedo)."""
     a, b, c, d = x2 - x0, x3 - x0, x3 - x1, x2 - x1
     first, second, edge = cross(a, b), cross(c, d), x3 - x2
     al, bl, el = length(first), length(second), length(edge)
@@ -216,6 +238,9 @@ def bending(x0, x1, x2, x3, weight, values=False):
     cr = cross(n1, n2)
     cosine, sine = dot(n1, n2), dot(tg, cr)
     angle = np.arctan2(sine, cosine)
+    if rest is not None:  # add-on extension (plasticity): wrap the difference into [-pi, pi]
+        angle = angle - rest
+        angle = np.where(angle > np.pi, angle - F32(2 * np.pi), np.where(angle < -np.pi, angle + F32(2 * np.pi), angle))
     if values:
         return np.where(ok, 0.5 * weight * angle * angle, 0)
     scale = weight * angle / (cosine * cosine + sine * sine)
@@ -230,3 +255,32 @@ def bending(x0, x1, x2, x3, weight, values=False):
     ga, gb, gc, gd = cross(b, g1), cross(g1, a), cross(d, g2), cross(g2, c)
     out = (-ga - gb, -gc - gd, ga + gd - ge, gb + gc + ge)
     return tuple(np.where(ok[:, None], g, 0) for g in out)
+
+
+def _selftest_tets():
+    """tet_neo_hookean: the gradient is the derivative of the energy (finite differences), zero at rest."""
+    rng = np.random.default_rng(1)
+    rest = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1]], np.float64) * 0.1
+    tets = np.array([[0, 1, 2, 3], [1, 2, 3, 4]])
+    dm = np.swapaxes(rest[tets][:, 1:] - rest[tets][:, :1], 1, 2)
+    vol, dmi = np.linalg.det(dm) / 6, np.linalg.inv(dm)
+    assert (vol > 0).all()
+    lame = np.array([[3.0e4, 1.2e5], [2.0e4, 0.9e5]])
+    g0 = tet_neo_hookean(rest, tets, dmi, vol, lame)
+    assert np.abs(g0).max() < 1e-9 and np.abs(tet_neo_hookean(rest, tets, dmi, vol, lame, values=True)).max() < 1e-9
+    x = rest + rng.normal(0, 0.01, rest.shape)
+    g = np.zeros_like(x)
+    np.add.at(g, tets, tet_neo_hookean(x, tets, dmi, vol, lame))
+    h, num = 1e-6, np.zeros_like(x)
+    for i in range(len(x)):
+        for k in range(3):
+            for s in (1, -1):
+                y = x.copy()
+                y[i, k] += s * h
+                num[i, k] += s * tet_neo_hookean(y, tets, dmi, vol, lame, values=True).sum() / (2 * h)
+    assert np.abs(g - num).max() < 1e-5 * np.abs(num).max(), (g, num)
+    print("tet selftest ok")
+
+
+if __name__ == "__main__":
+    _selftest_tets()

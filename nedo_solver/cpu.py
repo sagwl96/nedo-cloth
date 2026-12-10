@@ -7,7 +7,7 @@ import numpy as np
 
 from .geometry import (
     F32, SMALL, absmax, bending, closest_point_edge_edge, closest_point_to_triangle, contact_potential,
-    cross, dot, friction_work, length, safe_div, segment_distance, separation_eps, stretching,
+    cross, dot, friction_work, length, safe_div, segment_distance, separation_eps, stretching, tet_neo_hookean,
     triangle_closest_point, triangle_distance,
 )
 
@@ -75,6 +75,7 @@ class Energy:
         self.model, self.solver = model, solver_config
         self.stitch = stitch  # (indices, ratios, stiffness, attachment_ids, attachment_stiffness)
         self.targets = None
+        self.force = None  # (N,3) external force (wind), constant over a step
 
     def _params(self, body_k, cloth_k):
         c, m = self.model.config, self.model.material
@@ -118,14 +119,18 @@ class Energy:
         n = len(x)
         g += scatter(n, f, np.stack((-g1 - g2, g1, g2), 1))
         h = m.hinges
-        gh = bending(x[h[:, 0]], x[h[:, 1]], x[h[:, 2]], x[h[:, 3]], m.bending_weight)
+        gh = bending(x[h[:, 0]], x[h[:, 1]], x[h[:, 2]], x[h[:, 3]], m.bending_weight, rest=m.bending_rest)
         g += scatter(n, h, np.stack(gh, 1))
+        if m.tets is not None:
+            g += scatter(n, m.tets, tet_neo_hookean(x, m.tets, m.tet_dm_inverse, m.tet_volume, m.tet_lame))
         if pairs is not None and p["cloth_k"] != 0.0 and len(pairs.vt_v) + len(pairs.ee_a):
             active, _, _, force, ids, w = _cloth_contact(
                 x, current, m, pairs, F32(c.cloth_contact_radius), F32(p["cloth_k"]), F32(p["cloth_mu"]),
                 p["eps"], self.solver.edge_eps)
             g += scatter(n, ids[active], w[active][..., None] * force[active][:, None])
         g += self._stitch(x)[1]
+        if self.force is not None:
+            g -= self.force
         return g.astype(F32)
 
     def _stitch(self, x):
@@ -161,7 +166,10 @@ class Energy:
                                                m.face_area, fs[:, 0], fs[:, 1], fs[:, 2], values=True).sum())
         h = m.hinges
         terms["bending"] = float(bending(x[h[:, 0]], x[h[:, 1]], x[h[:, 2]], x[h[:, 3]], m.bending_weight,
-                                         values=True).sum())
+                                         values=True, rest=m.bending_rest).sum())
+        if m.tets is not None:
+            terms["tet_elasticity"] = float(tet_neo_hookean(x, m.tets, m.tet_dm_inverse, m.tet_volume, m.tet_lame,
+                                                            values=True).sum())
         if pairs is not None and p["cloth_k"] != 0.0 and len(pairs.vt_v) + len(pairs.ee_a):
             active, value, work, *_ = _cloth_contact(
                 x, current, m, pairs, F32(c.cloth_contact_radius), F32(p["cloth_k"]), F32(p["cloth_mu"]),
@@ -173,6 +181,8 @@ class Energy:
             terms["stitch"] = float(values[0])
             if len(self.stitch[3]):
                 terms["attachment"] = float(values[1])
+        if self.force is not None:
+            terms["external"] = -float((self.force * x).sum())
         return sum(terms.values()), terms
 
 
@@ -295,7 +305,7 @@ def detect(x, model, radius, edge_eps, chunk=1 << 22):
     lo_f, hi_f = tri.min(1), tri.max(1)
     ext = (hi_f - lo_f).max()
     cell = (radius + ext * 0.5) * 1.001 + 1e-6
-    v, f = _grid_candidates(x, 0.5 * (lo_f + hi_f), cell)
+    v, f = _grid_candidates(x[:model.collide_count], 0.5 * (lo_f + hi_f), cell)  # soft-body insides: no contact
     keep = []
     r2 = F32((radius + 1e-6) ** 2)
     for s in range(0, len(v), chunk):
@@ -372,6 +382,33 @@ def _first_min(rows, key):
     return order[np.concatenate(([True], rs[1:] != rs[:-1]))] if len(rs) else order
 
 
+def carry(n, pa, pb, pc, qa, qb, qc):
+    """Normal n of the face (pa, pb, pc), turned with the face as it moves to (qa, qb, qc)."""
+    def frame(a, b, c):
+        t = safe_div(b - a, length(b - a)[:, None])
+        f = cross(b - a, c - a)
+        f = safe_div(f, length(f)[:, None])
+        return t, cross(f, t), f
+    t0, s0, f0 = frame(pa, pb, pc)
+    t1, s1, f1 = frame(qa, qb, qc)
+    return dot(n, t0)[:, None] * t1 + dot(n, s0)[:, None] * s1 + dot(n, f0)[:, None] * f1
+
+
+def push_out(x, body, radius):
+    """Fast colliders: move each vertex out of every collider contact plane (to the contact radius), so the step
+    starts outside a collider that moved a long way into the cloth (gpu kernel push_out)."""
+    points, _, normals = body
+    x = x.copy()
+    for c in range(points.shape[1]):
+        gap = dot(x - points[:, c], normals[:, c])
+        x += np.maximum(F32(radius) - gap, 0)[:, None] * normals[:, c]
+    return x.astype(F32)
+
+
+# Warp mesh_query_point_sign_parity's ray: (1, 1, 1) plus its fixed jitter (rand_init(42), randf(-0.1, 0.1) x 3)
+RAY = np.array([1.0297009944915771, 1.0864722728729248, 1.0346949100494385], F32)
+
+
 class BodyQuery:
     """Closest point + inside/outside sign against each collider component (nedo BodyContactQuery).
 
@@ -380,7 +417,11 @@ class BodyQuery:
 
     GROUP = 32
 
-    def __init__(self, faces, n_vertices, first_positions):
+    def __init__(self, faces, n_vertices, first_positions, track=False):
+        """track (add-on extension, fast colliders): find the closest point on the collider where it is now, then
+        carry it (and its normal) with the collider to where it moves, so a fast thin collider cannot pass a vertex
+        within one step. Off: nedo's query on the moved collider."""
+        self.track = track
         self.faces = np.asarray(faces, np.int64)
         self.parts = []
         for ids in components(self.faces, n_vertices):
@@ -401,9 +442,10 @@ class BodyQuery:
         return tuple(np.stack(v, 1) for v in zip(*out))
 
     def _component(self, p, nxt, cur, groups):
+        srch = cur if self.track else nxt  # the mesh the closest point is found on
         valid = groups >= 0
         fid = np.where(valid, groups, groups.max())
-        tri = nxt[self.faces[fid]]                      # (G,S,3,3)
+        tri = srch[self.faces[fid]]                      # (G,S,3,3)
         lo = np.where(valid[..., None], tri.min(2), np.inf).min(1)
         hi = np.where(valid[..., None], tri.max(2), -np.inf).max(1)
         anchor = tri[:, 0, 0]                           # a surface point of every group
@@ -422,7 +464,7 @@ class BodyQuery:
             ff = groups[g].ravel()
             ok = ff >= 0
             rr, ff = rr[ok], ff[ok]
-            t = nxt[self.faces[ff]]
+            t = srch[self.faces[ff]]
             e0, e1, e2 = t[:, 1] - t[:, 0], t[:, 2] - t[:, 0], t[:, 2] - t[:, 1]
             sliver = length(cross(e0, e1)) / (dot(e0, e0) + dot(e1, e1) + dot(e2, e2)) < 1e-6
             u, v = closest_point_to_triangle(t[:, 0], t[:, 1], t[:, 2], pp[rr])
@@ -434,10 +476,10 @@ class BodyQuery:
             best_d[rows] = d[sel]
             best_f[rows] = ff[sel]
             best_uv[rows] = np.stack((u[sel], v[sel]), 1)
-        inside = self._inside(p, nxt, groups, lo, hi)
+        inside = self._inside(p, srch, groups, lo, hi)
         sign = np.where(inside, F32(-1), F32(1))
         fa = self.faces[best_f]
-        pa, pb, pc = nxt[fa[:, 0]], nxt[fa[:, 1]], nxt[fa[:, 2]]
+        pa, pb, pc = srch[fa[:, 0]], srch[fa[:, 1]], srch[fa[:, 2]]
         u, v = best_uv[:, :1], best_uv[:, 1:]
         w = 1 - u - v
         closest = u * pa + v * pb + w * pc
@@ -446,39 +488,42 @@ class BodyQuery:
         fn = cross(pb - pa, pc - pa)
         fn = safe_div(fn, length(fn)[:, None])
         normal = np.where((ln > 1e-7)[:, None], sign[:, None] * safe_div(rel, ln[:, None]), fn)
+        if self.track:
+            qa, qb, qc = nxt[fa[:, 0]], nxt[fa[:, 1]], nxt[fa[:, 2]]
+            normal = carry(normal, pa, pb, pc, qa, qb, qc)
+            pa, pb, pc = qa, qb, qc
+            closest = u * pa + v * pb + w * pc
         motion = (pa - cur[fa[:, 0]]) * u + (pb - cur[fa[:, 1]]) * v + (pc - cur[fa[:, 2]]) * w
         return closest.astype(F32), motion.astype(F32), normal.astype(F32)
 
-    def _inside(self, p, nxt, groups, lo, hi):
-        """Warp mesh_query_inside_ray_tracing: >= 2 of 3 axis rays first hit a back face."""
-        votes = np.zeros(len(p), np.int32)
-        for axis in range(3):
-            o1, o2 = (axis + 1) % 3, (axis + 2) % 3
-            # groups whose box the +axis ray crosses
-            hit_box = ((p[:, None, o1] >= lo[None, :, o1]) & (p[:, None, o1] <= hi[None, :, o1])
-                       & (p[:, None, o2] >= lo[None, :, o2]) & (p[:, None, o2] <= hi[None, :, o2])
-                       & (hi[None, :, axis] >= p[:, None, axis]))
-            r, g = np.nonzero(hit_box)
+    def _inside(self, p, srch, groups, lo, hi):
+        """Warp mesh_query_point_sign_parity (nedo's body query): inside when a ray along RAY crosses the surface an
+        odd number of times. Open colliders (a ground plane) count as solid on their back side."""
+        d = RAY.astype(np.float64)
+        sx, sy, sz = d[2] / d[1], d[0] / d[1], 1.0 / d[1]  # Warp intersect_ray_tri_woop: kz = y, kx = z, ky = x
+        hits = np.zeros(len(p), np.int64)
+        chunk = max(1, (1 << 22) // max(len(groups), 1))
+        for s in range(0, len(p), chunk):
+            pp = p[s:s + chunk].astype(np.float64)
+            t0 = ((lo[None] - pp[:, None]) / d).max(2)  # ray-box slab test (every ray component is positive)
+            t1 = ((hi[None] - pp[:, None]) / d).min(2)
+            r, g = np.nonzero(t1 >= np.maximum(t0, 0))
             rr = np.repeat(r, self.GROUP)
             ff = groups[g].ravel()
             ok = ff >= 0
             rr, ff = rr[ok], ff[ok]
-            t = nxt[self.faces[ff]].astype(np.float64)
-            o = p[rr].astype(np.float64)
-            # 2D point-in-triangle in the plane orthogonal to the ray (edge functions, watertight-ish)
-            a, b, c = t[:, 0] - o, t[:, 1] - o, t[:, 2] - o
-            U = c[:, o1] * b[:, o2] - c[:, o2] * b[:, o1]
-            V = a[:, o1] * c[:, o2] - a[:, o2] * c[:, o1]
-            W = b[:, o1] * a[:, o2] - b[:, o2] * a[:, o1]
-            hit = ~(((U < 0) | (V < 0) | (W < 0)) & ((U > 0) | (V > 0) | (W > 0)))
+            t = srch[self.faces[ff]].astype(np.float64) - pp[rr][:, None]
+            a, b, c = t[:, 0], t[:, 1], t[:, 2]
+            ax, ay = a[:, 2] - sx * a[:, 1], a[:, 0] - sy * a[:, 1]
+            bx, by = b[:, 2] - sx * b[:, 1], b[:, 0] - sy * b[:, 1]
+            cx, cy = c[:, 2] - sx * c[:, 1], c[:, 0] - sy * c[:, 1]
+            U, V, W = cx * by - cy * bx, ax * cy - ay * cx, bx * ay - by * ax
             det = U + V + W
-            hit &= det != 0
-            tz = safe_div(U * a[:, axis] + V * b[:, axis] + W * c[:, axis], det)
-            hit &= tz >= 0
-            rr, tz, det = rr[hit], tz[hit], det[hit]
-            first = _first_min(rr, tz)
-            votes[rr[first]] += det[first] < 0  # Warp: closest hit with det < 0 is a back face
-        return votes >= 2
+            T = sz * (U * a[:, 1] + V * b[:, 1] + W * c[:, 1])
+            hit = ~(((U < 0) | (V < 0) | (W < 0)) & ((U > 0) | (V > 0) | (W > 0))) & (det != 0)
+            hit &= (T == 0) | ((T > 0) == (det > 0))  # t = T / det >= 0
+            hits[s:s + chunk] = np.bincount(rr[hit], minlength=len(pp))
+        return hits % 2 == 1
 
 
 # ---------------------------------------------------------------- DAT
